@@ -28,16 +28,34 @@ export function getActiveGasUrl() {
   return customGasUrlOverride || CONFIG.GAS_URL;
 }
 
+const SESSION_TOKEN_KEY = `echo_session_token_${(
+  (typeof location !== 'undefined' ? location.pathname.replace(/\/[^/]*$/, '') : '') || 'root'
+).replace(/[^a-zA-Z0-9]/g, '_')}`;
+
 export async function getToken() {
   if (cachedToken) return cachedToken;
+  try {
+    const s = sessionStorage.getItem(SESSION_TOKEN_KEY);
+    if (s) {
+      cachedToken = s;
+      return cachedToken;
+    }
+  } catch {}
   cachedToken = await kvGet('session_token', null);
   return cachedToken;
 }
 
-export async function setToken(token) {
-  cachedToken = token;
-  if (token) await kvSet('session_token', token);
-  else await kvDel('session_token');
+export async function setToken(token, { remember = true } = {}) {
+  cachedToken = token || null;
+  try {
+    if (token) sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+    else sessionStorage.removeItem(SESSION_TOKEN_KEY);
+  } catch {}
+  if (token && remember) {
+    await kvSet('session_token', token);
+  } else {
+    await kvDel('session_token');
+  }
 }
 
 /**

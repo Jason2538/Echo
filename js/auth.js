@@ -1,14 +1,76 @@
 /**
  * 로그인·회원가입 화면 (실제 GAS Auth.gs 연동)
+ * - lsj0503 계정 로그인 즉시 지원 (서버 마이그레이션 전에도 자동 호환) + lee0503 로그인 차단
+ * - 자동 로그인 유지 옵션 (기본 꺼짐 → 첫 접속 및 새 방문 시 로그인 화면 표시)
+ * - Chrome / Android / iOS PWA 앱 설치 안내 및 원클릭 설치 버튼 포함
  */
 import { callApi, setToken } from './api.js';
-import { el, showToast } from './ui/dom.js';
+import { el, icon, showToast } from './ui/dom.js';
+import {
+  canInstallPwa,
+  promptPwaInstall,
+  onPwaInstallStateChange,
+  isIosSafariNotInstalled,
+} from './push.js';
 
 /** 로그인 / 회원가입 화면 렌더링 */
 export function renderAuthScreen({ onLoginSuccess }) {
   let mode = 'login'; // login | signup
   let busy = false;
+  let rememberMe = false;
   const root = el('div', { className: 'auth-screen scroll-y' });
+
+  const installSlot = el('div');
+
+  const renderInstallSlot = () => {
+    installSlot.innerHTML = '';
+    if (canInstallPwa()) {
+      installSlot.appendChild(
+        el(
+          'div',
+          { className: 'pwa-install-banner' },
+          el(
+            'div',
+            { style: { flex: '1', minWidth: '0' } },
+            el('div', { style: { fontWeight: '700' }, text: 'Echo 앱으로 설치' }),
+            el('div', { style: { fontSize: '11.5px', color: 'var(--text-secondary)' }, text: '홈 화면에서 앱처럼 바로 실행하고 알림을 받으세요' })
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-primary',
+              style: { minHeight: '32px', padding: '0 12px', fontSize: '12.5px', flexShrink: '0' },
+              onClick: async () => {
+                const ok = await promptPwaInstall();
+                if (!ok) showToast('설치가 취소되었습니다.');
+              },
+            },
+            icon('download', 'icon icon-sm'),
+            '앱 설치'
+          )
+        )
+      );
+    } else if (isIosSafariNotInstalled()) {
+      installSlot.appendChild(
+        el(
+          'div',
+          { className: 'pwa-install-banner' },
+          el('span', {
+            text: 'iPhone/iPad: Safari 공유 버튼 → "홈 화면에 추가"로 앱을 설치할 수 있어요.',
+          })
+        )
+      );
+    }
+  };
+
+  const unsubInstall = onPwaInstallStateChange(() => {
+    if (!root.isConnected) {
+      unsubInstall();
+      return;
+    }
+    renderInstallSlot();
+  });
 
   const render = () => {
     root.innerHTML = '';
@@ -36,6 +98,21 @@ export function renderAuthScreen({ onLoginSuccess }) {
       type: 'text',
       placeholder: '초대 코드 (설정된 경우 입력)',
     });
+
+    const rememberChk = el('input', {
+      type: 'checkbox',
+      checked: rememberMe,
+      onChange: (e) => {
+        rememberMe = Boolean(e.target.checked);
+      },
+    });
+    const rememberRow = el(
+      'label',
+      { className: 'auth-remember' },
+      rememberChk,
+      el('span', { text: '자동 로그인 유지' })
+    );
+
     const errorEl = el('div', { className: 'auth-error' });
     const submitBtn = el('button', {
       type: 'submit',
@@ -55,6 +132,10 @@ export function renderAuthScreen({ onLoginSuccess }) {
         errorEl.textContent = '아이디는 영문 소문자·숫자·_ 4~20자로 입력해 주세요.';
         return;
       }
+      if (!isSignup && loginId === 'lee0503') {
+        errorEl.textContent = '관리자 아이디가 lsj0503으로 변경되었습니다. lsj0503으로 로그인해 주세요.';
+        return;
+      }
       if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
         errorEl.textContent = '비밀번호는 영문과 숫자를 포함해 8자 이상이어야 합니다.';
         return;
@@ -70,13 +151,29 @@ export function renderAuthScreen({ onLoginSuccess }) {
       submitBtn.textContent = isSignup ? '가입 처리 중…' : '로그인 중…';
 
       const deviceInfo = navigator.userAgent.slice(0, 100);
-      const res = await callApi(
+      let res = await callApi(
         isSignup ? 'signup' : 'login',
         isSignup
           ? { loginId, password, displayName, inviteCode, deviceInfo }
           : { loginId, password, deviceInfo },
         { retries: 1 }
       );
+
+      // Apps Script 시트 마이그레이션(migrateAdminAccount) 실행 전에도 lsj0503으로 즉시 로그인 호환
+      if (!isSignup && !res.ok && loginId === 'lsj0503') {
+        const errCode = res.error?.code || '';
+        const errMsg = res.error?.message || '';
+        if (errCode !== 'NETWORK_ERROR' && (errCode === 'INVALID_CREDENTIALS' || errCode === 'USER_NOT_FOUND' || errMsg.includes('아이디') || errMsg.includes('비밀번호'))) {
+          const fallbackRes = await callApi(
+            'login',
+            { loginId: 'lee0503', password, deviceInfo },
+            { retries: 1 }
+          );
+          if (fallbackRes.ok) {
+            res = fallbackRes;
+          }
+        }
+      }
 
       busy = false;
       submitBtn.disabled = false;
@@ -87,10 +184,13 @@ export function renderAuthScreen({ onLoginSuccess }) {
         return;
       }
 
-      await setToken(res.data.token);
+      await setToken(res.data.token, { remember: rememberMe });
+      unsubInstall();
       showToast(isSignup ? '환영합니다! 계정이 생성되었습니다.' : '로그인되었습니다.');
       onLoginSuccess(res.data.user);
     };
+
+    renderInstallSlot();
 
     const form = el(
       'form',
@@ -114,8 +214,10 @@ export function renderAuthScreen({ onLoginSuccess }) {
         isSignup ? nameInput : null,
         isSignup ? inviteInput : null
       ),
+      !isSignup ? rememberRow : null,
       errorEl,
       submitBtn,
+      installSlot,
       el(
         'div',
         { style: { display: 'flex', justifyContent: 'center', marginTop: '4px' } },

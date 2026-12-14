@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0A84FF"/>
+      <stop offset="55%" stop-color="#0099FF"/>
+      <stop offset="100%" stop-color="#32D7C4"/>
+    </linearGradient>
+    <linearGradient id="bubbleBack" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#E6F8FF" stop-opacity="0.56"/>
+    </linearGradient>
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#003E7E" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <g transform="translate(0, 0) scale(1)">
+    <!-- 뒤쪽 말풍선 (오른쪽 위) -->
+    <path d="M586 248c130 0 236 88 236 196 0 47-20 90-54 124 8 34 26 62 44 82-46-2-88-16-118-34-32 14-69 22-108 22-130 0-236-88-236-194s106-196 236-196z" fill="url(#bubbleBack)"/>
+    <!-- 앞쪽 말풍선 (왼쪽 아래, 선명한 흰색) -->
+    <path filter="url(#softShadow)" d="M446 372c144 0 260 98 260 218s-116 218-260 218c-44 0-86-9-122-26-36 22-84 36-136 38 22-24 40-56 48-94-32-36-50-82-50-136 0-120 116-218 260-218z" fill="#FFFFFF"/>
+    <!-- 말풍선 내부 미니멀 점 3개 (대화/울림 표현) -->
+    <circle cx="356" cy="590" r="24" fill="#0A84FF" opacity="0.35"/>
+    <circle cx="446" cy="590" r="24" fill="#0A84FF" opacity="0.65"/>
+    <circle cx="536" cy="590" r="24" fill="#0A84FF" opacity="0.95"/>
+  </g>
+</svg>

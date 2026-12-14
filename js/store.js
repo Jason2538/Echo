@@ -2,7 +2,11 @@
  * IndexedDB + localStorage 백업 저장소
  * - 세션 토큰, 최근 대화, 오프라인 전송 대기열, 이어 올리기 상태, 확장 사용자 설정을 저장합니다.
  */
-const DB_NAME = 'echo_messenger_db';
+const SCOPE_DIR =
+  (typeof location !== 'undefined' ? location.pathname.replace(/\/[^/]*$/, '') : '') || '/';
+const SCOPE_KEY = SCOPE_DIR.replace(/[^a-zA-Z0-9]/g, '_').replace(/^_+|_+$/g, '') || 'root';
+const DB_NAME = `echo_v2_${SCOPE_KEY}`;
+const LS_PREFIX = `echo_v2_${SCOPE_KEY}_`;
 const DB_VERSION = 1;
 const STORES = ['kv', 'messages', 'outbox', 'uploads'];
 
@@ -77,7 +81,7 @@ export async function kvSet(key, value) {
     // IndexedDB 불가 환경 fallback
   }
   try {
-    localStorage.setItem(`echo_${key}`, JSON.stringify(value));
+    localStorage.setItem(`${LS_PREFIX}${key}`, JSON.stringify(value));
   } catch {
     // 용량 초과 무시
   }
@@ -98,7 +102,7 @@ export async function kvGet(key, fallback = null) {
     // fallback
   }
   try {
-    const raw = localStorage.getItem(`echo_${key}`);
+    const raw = localStorage.getItem(`${LS_PREFIX}${key}`);
     return raw !== null ? JSON.parse(raw) : fallback;
   } catch {
     return fallback;
@@ -117,7 +121,7 @@ export async function kvDel(key) {
     });
   } catch {}
   try {
-    localStorage.removeItem(`echo_${key}`);
+    localStorage.removeItem(`${LS_PREFIX}${key}`);
   } catch {}
 }
 
@@ -144,7 +148,7 @@ export async function clearMessageCaches() {
     const toRemove = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && (k.startsWith('echo_msgs_') || k.startsWith('echo_up_'))) {
+      if (k && (k.startsWith(`${LS_PREFIX}msgs_`) || k.startsWith(`${LS_PREFIX}up_`))) {
         toRemove.push(k);
       }
     }

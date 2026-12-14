@@ -7,12 +7,15 @@
  * - 알림 수신 시 열린 창이 있으면 즉시 실시간 동기화(PUSH_RECEIVED) 신호 전달
  */
 
-const CACHE_VERSION = 'echo-shell-v5';
+const CACHE_VERSION = 'echo-shell-v6';
 const STATIC_SHELL = [
+  './',
+  './index.html',
   './manifest.webmanifest',
   './assets/icons/sprite.svg',
   './assets/app-icon/icon-192.png',
   './assets/app-icon/icon-512.png',
+  './assets/app-icon/icon-512-maskable.png',
   './assets/app-icon/badge-96.png',
 ];
 
@@ -268,7 +271,15 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match(req))
+        .catch(() =>
+          caches.match(req).then((hit) => {
+            if (hit) return hit;
+            if (req.mode === 'navigate') {
+              return caches.match('./index.html').then((idx) => idx || caches.match('./'));
+            }
+            return hit;
+          })
+        )
     );
     return;
   }

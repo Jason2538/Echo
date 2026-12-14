@@ -386,7 +386,7 @@ export function renderDiscordChat({
           row.appendChild(
             el(
               'div',
-              { className: 'dc-msg-actions' },
+              { className: 'dc-hover-actions' },
               el('button', { type: 'button', title: '좋아요', text: '❤️', onClick: () => doReact('❤️') }),
               el('button', { type: 'button', title: '최고', text: '👍', onClick: () => doReact('👍') }),
               el('button', { type: 'button', title: '답장', onClick: startReply }, icon('reply', 'icon icon-sm')),

@@ -49,11 +49,11 @@ export function renderAppleApp({
   onSwitchToDiscord,
 }) {
   const shell = el('div', { className: 'apple-shell' });
-  const sidePane = el('div', { className: 'apple-side-pane' });
+  const sidePane = el('div', { className: 'apple-sidebar-pane' });
   const totalUnread = state.rooms.reduce((s, r) => s + (r.unreadCount || 0), 0);
 
   let searchQ = '';
-  const listWrap = el('div', { className: 'scroll-y', style: { flex: '1', paddingBottom: '76px' } });
+  const listWrap = el('div', { className: 'scroll-y', style: { flex: '1', minHeight: '0', paddingBottom: '72px' } });
 
   const renderSideList = () => {
     listWrap.innerHTML = '';
@@ -79,7 +79,7 @@ export function renderAppleApp({
               'button',
               {
                 type: 'button',
-                className: `apple-row ${activeRoomId === r.roomId ? 'active' : ''}`,
+                className: `apple-room-cell ${activeRoomId === r.roomId ? 'active' : ''}`,
                 onClick: () => onSelectRoom(r.roomId),
               },
               avatarEl({ id: other?.userId || r.roomId, name: r.title, size: 'md', presence: 'online' }),
@@ -89,7 +89,7 @@ export function renderAppleApp({
                 el(
                   'div',
                   { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' } },
-                  el('span', { className: 'apple-row-title', text: r.title }),
+                  el('span', { className: 'apple-room-name', text: r.title }),
                   el('span', {
                     className: 'apple-row-time',
                     text: r.lastMessageAt ? formatTime(r.lastMessageAt, timeFmt) : '',
@@ -98,7 +98,7 @@ export function renderAppleApp({
                 el(
                   'div',
                   { style: { display: 'flex', alignItems: 'center', gap: '8px', marginTop: '3px' } },
-                  el('span', { className: 'apple-row-sub', text: r.lastMessagePreview || '대화를 시작해 보세요' }),
+                  el('span', { className: 'apple-room-preview', text: r.lastMessagePreview || '대화를 시작해 보세요' }),
                   r.unreadCount > 0
                     ? el('span', {
                         className: 'badge',
@@ -133,17 +133,17 @@ export function renderAppleApp({
               'button',
               {
                 type: 'button',
-                className: 'apple-row',
+                className: 'apple-room-cell',
                 onClick: () => onOpenDm(f),
               },
               avatarEl({ id: f.userId, name: f.displayName, size: 'md', presence: 'online' }),
               el(
                 'div',
                 { style: { flex: '1', minWidth: '0' } },
-                el('div', { className: 'apple-row-title', text: f.displayName }),
-                el('div', { className: 'apple-row-sub', text: `${f.statusMessage || ''} @${f.loginId}`.trim() })
+                el('div', { className: 'apple-room-name', text: f.displayName }),
+                el('div', { className: 'apple-room-preview', text: `${f.statusMessage || ''} @${f.loginId}`.trim() })
               ),
-              el('span', { style: { fontSize: '13px', fontWeight: '600', color: 'var(--apple-accent)' }, text: '채팅' })
+              el('span', { style: { fontSize: '13px', fontWeight: '600', color: 'var(--apple-accent)', flexShrink: '0' }, text: '채팅' })
             )
           );
         });
@@ -329,7 +329,9 @@ function buildAppleChatRoom({
   let currentTyping = state.typingByRoom[room.roomId] || [];
   let currentPrefs = prefs || {};
 
-  const wrap = el('div', { style: { display: 'flex', flexDirection: 'column', height: '100%' } });
+  const wrap = el('div', {
+    style: { display: 'flex', flexDirection: 'column', flex: '1', width: '100%', height: '100%', minHeight: '0' },
+  });
   const other = room.type === 'dm' ? currentMembers.find((m) => m.userId !== state.me.userId) : null;
 
   const navSubEl = el('div', {
@@ -342,7 +344,7 @@ function buildAppleChatRoom({
     { className: 'apple-nav' },
     el(
       'button',
-      { type: 'button', className: 'icon-btn', style: { color: 'var(--apple-accent)' }, onClick: onCloseRoom, 'aria-label': '뒤로' },
+      { type: 'button', className: 'icon-btn apple-mobile-back', style: { color: 'var(--apple-accent)' }, onClick: onCloseRoom, 'aria-label': '뒤로' },
       icon('back')
     ),
     el(

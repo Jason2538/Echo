@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 200" fill="none">
+  <!-- 아이폰 프레임 하단 -->
+  <rect x="64" y="16" width="152" height="172" rx="28" fill="#F2F2F7" stroke="#C7C7CC" stroke-width="2"/>
+  <rect x="76" y="34" width="128" height="106" rx="14" fill="#FFFFFF"/>
+  <!-- 사파리 하단 툴바 -->
+  <rect x="76" y="146" width="128" height="32" rx="10" fill="#E5E5EA"/>
+  <!-- 공유 버튼 강조 원 -->
+  <circle cx="140" cy="162" r="18" fill="#007AFF" fill-opacity="0.18"/>
+  <path d="M133 160v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" stroke="#007AFF" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M140 163v-10M136 157l4-4 4 4" stroke="#007AFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- 앱 카드 미리보기 -->
+  <rect x="116" y="54" width="48" height="48" rx="12" fill="#007AFF"/>
+  <circle cx="134" cy="78" r="4" fill="#FFFFFF" opacity="0.6"/>
+  <circle cx="140" cy="78" r="4" fill="#FFFFFF" opacity="0.85"/>
+  <circle cx="146" cy="78" r="4" fill="#FFFFFF"/>
+  <rect x="108" y="112" width="64" height="8" rx="4" fill="#AEAEB2"/>
+  <!-- 강조 화살표 -->
+  <path d="M236 162h-44" stroke="#007AFF" stroke-width="3" stroke-linecap="round"/>
+  <path d="M200 155l-8 7 8 7" stroke="#007AFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

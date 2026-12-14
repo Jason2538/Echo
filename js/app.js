@@ -33,7 +33,54 @@ import {
   notifySwActiveRoom,
   syncPrefsToSw,
   initPwaInstallPrompt,
+  canInstallPwa,
+  promptPwaInstall,
+  onPwaInstallStateChange,
 } from './push.js';
+
+/** 관리자 계정(lee0503 → lsj0503 / 이서준 → ㅇㅅㅈ / admin) 클라이언트 정규화 */
+function normalizeAccount(u) {
+  if (!u || typeof u !== 'object') return u;
+  const lid = String(u.loginId || '').toLowerCase();
+  const isTargetAdmin = lid === 'lee0503' || lid === 'lsj0503';
+  if (!isTargetAdmin && u.displayName !== '이서준') return u;
+  return {
+    ...u,
+    loginId: isTargetAdmin ? 'lsj0503' : u.loginId,
+    displayName: !u.displayName || u.displayName === '이서준' ? 'ㅇㅅㅈ' : u.displayName,
+    role: isTargetAdmin ? 'admin' : u.role || 'member',
+  };
+}
+
+function normalizeRooms(rooms) {
+  return (rooms || []).map((r) => {
+    const members = (r.members || []).map((m) => normalizeAccount(m));
+    const title = r.title === '이서준' ? 'ㅇㅅㅈ' : r.title;
+    return { ...r, title, members };
+  });
+}
+
+function normalizeMessages(messages) {
+  return (messages || []).map((m) => {
+    if (!m) return m;
+    if (m.senderName === '이서준' || (state.me?.loginId === 'lsj0503' && m.senderId === state.me.userId && m.senderName === '이서준')) {
+      return { ...m, senderName: state.me?.displayName || 'ㅇㅅㅈ' };
+    }
+    return m;
+  });
+}
+
+function syncMigratedProfileIfNeeded(rawUser) {
+  if (!rawUser) return;
+  const lid = String(rawUser.loginId || '').toLowerCase();
+  if ((lid === 'lee0503' || lid === 'lsj0503') && rawUser.displayName === '이서준') {
+    callApi(
+      'updateProfile',
+      { displayName: 'ㅇㅅㅈ', statusMessage: rawUser.statusMessage || '' },
+      { retries: 1 }
+    ).catch(() => {});
+  }
+}
 
 let prefs = null;
 let syncEngine = null;
@@ -209,7 +256,7 @@ async function loadInitialData() {
   ]);
 
   if (roomsRes.ok && roomsRes.data?.rooms) {
-    state.rooms = roomsRes.data.rooms;
+    state.rooms = normalizeRooms(roomsRes.data.rooms);
     for (const r of state.rooms) {
       const reads = {};
       for (const m of r.members || []) reads[m.userId] = m.lastReadSeq || 0;
@@ -219,7 +266,7 @@ async function loadInitialData() {
   }
 
   if (friendsRes.ok && friendsRes.data?.friends) {
-    state.friends = friendsRes.data.friends;
+    state.friends = friendsRes.data.friends.map((f) => normalizeAccount(f));
   }
 
   if (storageRes.ok && storageRes.data) {
@@ -261,7 +308,7 @@ async function selectRoom(roomId, closeMobileNav = true, forceFullRender = false
   // IndexedDB 캐시된 메시지 먼저 표시 (오프라인 지원)
   const cached = await kvGet(`msgs_${roomId}`, null);
   if (cached && !state.messagesByRoom[roomId]) {
-    state.messagesByRoom[roomId] = cached;
+    state.messagesByRoom[roomId] = normalizeMessages(cached);
   }
 
   // 다른 방으로 전환할 때만 전체 렌더 (같은 방 리프레시면 키보드 유지!)
@@ -274,9 +321,10 @@ async function selectRoom(roomId, closeMobileNav = true, forceFullRender = false
     // 사용자가 history 대기 중 다른 방으로 이미 이동했다면 무시
     if (activeRoomId !== roomId) return;
 
+    const normalizedHist = normalizeMessages(hist.data.messages);
     // 아직 전송 중인 임시 메시지가 있다면 보존하면서 서버 히스토리 병합
     const pendingMsgs = (state.messagesByRoom[roomId] || []).filter((m) => m._pending);
-    state.messagesByRoom[roomId] = [...hist.data.messages];
+    state.messagesByRoom[roomId] = [...normalizedHist];
     if (pendingMsgs.length > 0) {
       for (const pm of pendingMsgs) {
         if (!state.messagesByRoom[roomId].some((x) => x.clientMsgId && x.clientMsgId === pm.clientMsgId)) {
@@ -285,8 +333,8 @@ async function selectRoom(roomId, closeMobileNav = true, forceFullRender = false
       }
     }
 
-    await kvSet(`msgs_${roomId}`, hist.data.messages.slice(-50));
-    const maxSeq = hist.data.messages[hist.data.messages.length - 1]?.seq || 0;
+    await kvSet(`msgs_${roomId}`, normalizedHist.slice(-50));
+    const maxSeq = normalizedHist[normalizedHist.length - 1]?.seq || 0;
     if (syncEngine) {
       syncEngine.setOpenRoom(roomId, maxSeq, hist.data.roomVer || 0);
     }
@@ -326,7 +374,7 @@ function handleSyncUpdate(data, syncedRoomId) {
 
   if (data.rooms) {
     const prevUnread = new Map(state.rooms.map((r) => [r.roomId, r.unreadCount || 0]));
-    state.rooms = data.rooms;
+    state.rooms = normalizeRooms(data.rooms);
     for (const r of state.rooms) {
       const reads = {};
       for (const m of r.members || []) reads[m.userId] = m.lastReadSeq || 0;
@@ -370,7 +418,7 @@ function handleSyncUpdate(data, syncedRoomId) {
   }
 
   if (activeRoomId && syncedRoomId === activeRoomId && Array.isArray(data.newMessages) && data.newMessages.length > 0) {
-    const { addedOrUpdated, maxSeq } = mergeRoomMessages(activeRoomId, data.newMessages);
+    const { addedOrUpdated, maxSeq } = mergeRoomMessages(activeRoomId, normalizeMessages(data.newMessages));
     if (syncEngine && maxSeq > 0) syncEngine.lastSeq = Math.max(syncEngine.lastSeq, maxSeq);
     const list = state.messagesByRoom[activeRoomId] || [];
     kvSet(`msgs_${activeRoomId}`, list.slice(-50));
@@ -417,7 +465,8 @@ function render() {
     app.appendChild(
       renderAuthScreen({
         onLoginSuccess: async (user) => {
-          state.me = user;
+          state.me = normalizeAccount(user);
+          syncMigratedProfileIfNeeded(user);
           startRealtimeSync();
           await loadInitialData();
           if (prefs?.notifications) {
@@ -751,6 +800,25 @@ function renderChannelSidebar(dmRooms, groupRooms) {
       );
     }
     sidebar.appendChild(list);
+  }
+
+  // Chrome / Android PWA 원클릭 설치 버튼 (미설치 브라우저에서만 표시)
+  if (canInstallPwa()) {
+    sidebar.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'sidebar-install-btn pressable',
+          onClick: async () => {
+            const ok = await promptPwaInstall();
+            if (!ok) showToast('앱 설치가 취소되었습니다.');
+          },
+        },
+        icon('download', 'icon icon-sm'),
+        'Echo 앱 설치'
+      )
+    );
   }
 
   // 하단 내 상태 바
@@ -1090,10 +1158,13 @@ document.addEventListener('visibilitychange', () => {
   notifySwActiveRoom(activeRoomId, document.visibilityState === 'visible');
 });
 
-/** 앱 부트스트랩 (자동 로그인 + 푸시 자동 재동기화) */
+/** 앱 부트스트랩 (로그인 화면 우선 / 유지된 세션 복구 + 푸시 자동 재동기화) */
 async function init() {
   setupVisualViewportSync();
   initPwaInstallPrompt();
+  onPwaInstallStateChange(() => {
+    if (state.me) patchDiscordSidebarOnly();
+  });
 
   prefs = await loadPrefs();
   setCustomGasUrl(prefs.customGasUrl || '');
@@ -1113,7 +1184,8 @@ async function init() {
   if (token) {
     const meRes = await callApi('me', {}, { retries: 1 });
     if (meRes.ok && meRes.data?.user) {
-      state.me = meRes.data.user;
+      state.me = normalizeAccount(meRes.data.user);
+      syncMigratedProfileIfNeeded(meRes.data.user);
       startRealtimeSync();
       await loadInitialData();
       // 이미 알림 권한이 허용되어 있다면 백그라운드 푸시 토큰을 조용히 최신화 + 포그라운드 리스너 복구
