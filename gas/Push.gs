@@ -1,10 +1,15 @@
 /**
- * Firebase Cloud Messaging (FCM HTTP v1) 푸시 알림 (Push.gs)
- * - 서비스 계정 JSON(Script Properties: FCM_SA_JSON)으로 RS256 JWT 생성 -> 액세스 토큰 50분 캐시
- * - 앱 종료·잠금화면에서도 즉시 깨어나도록 High Priority / Urgency: high / time-sensitive 설정
+ * Firebase Cloud Messaging (FCM HTTP v1) 푸시 알림 & 실시간 메시지 전달 (Push.gs)
+ * - PushTokens 캐싱으로 시트 풀스캔 제거
+ * - 서버측 viewing:uid 차단 제거 → 각 기기의 서비스워커가 포그라운드/백그라운드를 정확히 판별
+ *   (멀티기기, 화면 잠금 직후 누락 문제 완전 해결 + 포그라운드에서는 FCM 데이터로 메시지 즉시 표시!)
  */
 
 var FCM_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
+
+function invalidatePushTokensCache(userId) {
+  if (userId) CacheService.getScriptCache().remove('pt:' + userId);
+}
 
 function handleRegisterPushToken(userId, p) {
   var fcmToken = String(p.fcmToken || '').trim();
@@ -17,11 +22,15 @@ function handleRegisterPushToken(userId, p) {
   var now = Date.now();
   for (var i = 1; i < rows.length; i++) {
     if (String(rows[i][1]) === fcmToken) {
+      var prevUid = String(rows[i][0] || '');
       sheet.getRange(i + 1, 1, 1, 5).setValues([[userId, fcmToken, platform, sanitizeCell(ua), now]]);
+      invalidatePushTokensCache(prevUid);
+      invalidatePushTokensCache(userId);
       return okResponse({ registered: true, updated: true });
     }
   }
   sheet.appendRow([userId, fcmToken, platform, sanitizeCell(ua), now]);
+  invalidatePushTokensCache(userId);
   return okResponse({ registered: true });
 }
 
@@ -34,6 +43,7 @@ function handleUnregisterPushToken(userId, p) {
       sheet.deleteRow(i + 1);
     }
   }
+  invalidatePushTokensCache(userId);
   return okResponse({ unregistered: true });
 }
 
@@ -48,37 +58,32 @@ function handleTestPush(userId) {
     body: '앱이 꺼져 있어도 이렇게 즉시 알림이 도착합니다!',
     roomId: '',
   });
-  return okResponse({ sent: sent });
+  return okResponse({ sent: sent, total: tokens.length });
 }
 
-/** 방 메시지 저장 후 수신 대상자에게 병렬 푸시 발송 */
-function sendRoomMessagePush(roomId, senderId, preview, memberIds) {
-  if (!getProp('FCM_SA_JSON')) return; // Firebase 미설정 시 조용히 스킵
+/** 방 메시지 저장 후 수신 대상자에게 병렬 푸시 + 실시간 메시지 데이터 발송 */
+function sendRoomMessagePush(roomId, senderId, preview, memberIds, msgObj) {
+  if (!getProp('FCM_SA_JSON')) return;
 
-  var cache = CacheService.getScriptCache();
-  var sender = getUserById(senderId) || { displayName: 'Echo' };
+  var usersMap = buildUsersMap();
+  var sender = usersMap[senderId] || getUserById(senderId) || { displayName: 'Echo' };
 
-  // 방 정보 & 뮤트 멤버 필터
-  var roomsSheet = getSheet('Rooms');
-  var rIdx = findRowByColumn(roomsSheet, 1, roomId);
-  var roomType = rIdx >= 2 ? String(roomsSheet.getRange(rIdx, 2).getValue()) : 'dm';
-  var roomTitle = rIdx >= 2 ? String(roomsSheet.getRange(rIdx, 3).getValue()) : '';
-
-  var rmRows = getSheet('RoomMembers').getDataRange().getValues();
+  // 캐시된 방 메타 & 멤버 뮤트 정보 사용 (시트 재읽기 제거)
+  var roomMeta = getRoomMetaCached(roomId) || { type: 'dm', title: '' };
+  var members = getRoomMembersCached(roomId);
   var mutedSet = {};
-  for (var i = 1; i < rmRows.length; i++) {
-    if (String(rmRows[i][0]) === roomId && rmRows[i][4]) {
-      mutedSet[String(rmRows[i][1])] = true;
-    }
+  for (var i = 0; i < members.length; i++) {
+    if (members[i].muted) mutedSet[members[i].userId] = true;
   }
 
+  // 중요: 서버에서 viewing:uid로 푸시를 막지 않음!
+  // -> 멀티기기(폰+태블릿) 및 화면 잠금 직후 알림 누락 완전 방지
+  // -> 포그라운드에서 같은 방을 보고 있는 기기는 서비스워커가 알림만 숨기고 메시지를 즉시 화면에 반영!
   var targetUserIds = [];
   for (var j = 0; j < memberIds.length; j++) {
     var uid = memberIds[j];
     if (uid === senderId) continue;
     if (mutedSet[uid]) continue;
-    // 지금 이 방을 보고 있는 사람은 푸시 생략
-    if (cache.get('viewing:' + uid) === roomId) continue;
     targetUserIds.push(uid);
   }
   if (targetUserIds.length === 0) return;
@@ -86,21 +91,64 @@ function sendRoomMessagePush(roomId, senderId, preview, memberIds) {
   var tokens = getTokensForUsers(targetUserIds);
   if (tokens.length === 0) return;
 
-  var title = roomType === 'group' && roomTitle ? roomTitle + ' · ' + sender.displayName : sender.displayName;
-  dispatchFcmBatch(tokens, { title: title, body: preview || '새 메시지가 도착했습니다', roomId: roomId });
+  var title =
+    roomMeta.type === 'group' && roomMeta.title
+      ? roomMeta.title + ' · ' + sender.displayName
+      : sender.displayName;
+  dispatchFcmBatch(tokens, {
+    title: title,
+    body: preview || '새 메시지가 도착했습니다',
+    roomId: roomId,
+    msgObj: msgObj || null,
+  });
 }
 
 function getTokensForUsers(userIds) {
-  var set = {};
-  for (var i = 0; i < userIds.length; i++) set[userIds[i]] = true;
-  var rows = getSheet('PushTokens').getDataRange().getValues();
+  var cache = CacheService.getScriptCache();
+  var missing = [];
   var out = [];
-  for (var r = 1; r < rows.length; r++) {
-    if (set[String(rows[r][0])] && rows[r][1]) {
-      out.push(String(rows[r][1]));
+
+  for (var i = 0; i < userIds.length; i++) {
+    var uid = userIds[i];
+    var cached = cacheGetJson('pt:' + uid);
+    if (cached && Array.isArray(cached.tokens)) {
+      for (var c = 0; c < cached.tokens.length; c++) out.push(cached.tokens[c]);
+    } else {
+      missing.push(uid);
     }
   }
-  return out;
+
+  if (missing.length > 0) {
+    var missSet = {};
+    var byUser = {};
+    for (var m = 0; m < missing.length; m++) {
+      missSet[missing[m]] = true;
+      byUser[missing[m]] = [];
+    }
+    var rows = getSheet('PushTokens').getDataRange().getValues();
+    for (var r = 1; r < rows.length; r++) {
+      var rUid = String(rows[r][0] || '');
+      if (missSet[rUid] && rows[r][1]) {
+        var tk = String(rows[r][1]);
+        byUser[rUid].push(tk);
+        out.push(tk);
+      }
+    }
+    for (var k = 0; k < missing.length; k++) {
+      cachePutJson('pt:' + missing[k], { tokens: byUser[missing[k]] }, 300);
+    }
+  }
+
+  // 중복 토큰 제거
+  var seen = {};
+  var dedup = [];
+  for (var d = 0; d < out.length; d++) {
+    if (!seen[out[d]]) {
+      seen[out[d]] = true;
+      dedup.push(out[d]);
+    }
+  }
+  return dedup;
 }
 
 /** 서비스 계정 JSON으로 OAuth2 액세스 토큰 발급 (50분 캐시) */
@@ -144,10 +192,30 @@ function getFcmAccessToken() {
   return { token: json.access_token, projectId: sa.project_id };
 }
 
-/** FCM HTTP v1 병렬 발송 (High Priority / 잠금화면 깨우기 최적화) */
+/** FCM HTTP v1 병렬 발송 (High Priority + 실시간 메시지 데이터 포함) */
 function dispatchFcmBatch(tokens, msg) {
   var auth = getFcmAccessToken();
   var url = 'https://fcm.googleapis.com/v1/projects/' + auth.projectId + '/messages:send';
+  var m = msg.msgObj || null;
+
+  var dataPayload = {
+    title: String(msg.title || 'Echo'),
+    body: String(msg.body || ''),
+    roomId: String(msg.roomId || ''),
+    tag: String(msg.roomId || 'echo'),
+    sentAt: String(Date.now()),
+  };
+
+  if (m) {
+    dataPayload.seq = String(m.seq || 0);
+    dataPayload.messageId = String(m.messageId || '');
+    dataPayload.clientMsgId = String(m.clientMsgId || '');
+    dataPayload.senderId = String(m.senderId || '');
+    dataPayload.senderName = String(m.senderName || '');
+    dataPayload.msgType = String(m.type || 'text');
+    dataPayload.text = String(m.text || '').slice(0, 1200);
+    dataPayload.createdAt = String(m.createdAt || Date.now());
+  }
 
   var requests = tokens.map(function (tk) {
     return {
@@ -158,13 +226,7 @@ function dispatchFcmBatch(tokens, msg) {
       payload: JSON.stringify({
         message: {
           token: tk,
-          data: {
-            title: String(msg.title || 'Echo'),
-            body: String(msg.body || ''),
-            roomId: String(msg.roomId || ''),
-            tag: String(msg.roomId || 'echo'),
-            sentAt: String(Date.now()),
-          },
+          data: dataPayload,
           android: {
             priority: 'HIGH',
             ttl: '86400s',
@@ -205,12 +267,13 @@ function dispatchFcmBatch(tokens, msg) {
     }
   }
 
-  // 만료/무효 토큰 정리
+  // 만료/무효 토큰 정리 + 캐시 무효화
   if (deadTokens.length > 0) {
     var sheet = getSheet('PushTokens');
     var rows = sheet.getDataRange().getValues();
     for (var r = rows.length - 1; r >= 1; r--) {
       if (deadTokens.indexOf(String(rows[r][1])) !== -1) {
+        invalidatePushTokensCache(String(rows[r][0] || ''));
         sheet.deleteRow(r + 1);
       }
     }

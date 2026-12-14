@@ -32,8 +32,9 @@ export const DEFAULT_PREFS = {
   imageQuality: 'high', // high(2048px) | balanced(1280px) | original
 
   // 실시간 동기화 & 알림
-  syncSpeed: 'fast', // fast(1s) | normal(1.5s) | eco(3s)
+  syncSpeed: 'fast', // fast(즉시) | normal(균형) | eco(절전)
   notifications: false,
+  notificationsUserDisabled: false,
   hidePreview: false,
   sound: true,
   soundStyle: 'chime', // chime | pop | crystal | mute
@@ -163,9 +164,12 @@ export async function loadPrefs() {
     ...DEFAULT_PREFS,
     ...(saved || {}),
   };
-  // 브라우저 알림 권한이 실제로 부여되지 않았는데 notifications가 true인 레거시 상태 보정
-  if (typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
-    merged.notifications = false;
+  if (typeof Notification !== 'undefined') {
+    if (Notification.permission === 'granted' && !merged.notificationsUserDisabled) {
+      merged.notifications = true;
+    } else if (Notification.permission !== 'granted') {
+      merged.notifications = false;
+    }
   }
   return merged;
 }

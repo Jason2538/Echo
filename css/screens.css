@@ -381,14 +381,21 @@
   position: relative;
   padding: 3px 16px 3px 72px;
   min-height: 24px;
-  transition: background-color 140ms ease, transform 220ms var(--ease-spring);
-  animation: msgFadeSlideIn 260ms var(--ease-spring) both;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+
+.dc-msg.msg-enter {
+  animation: msgFadeSlideIn 200ms var(--ease-spring) both;
+}
+
+.dc-msg.is-pending .dc-msg-content {
+  opacity: 0.72;
 }
 
 @keyframes msgFadeSlideIn {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;

@@ -328,6 +328,9 @@ function buildAppleChatRoom({
   let currentMembers = room.members || [];
   let currentTyping = state.typingByRoom[room.roomId] || [];
   let currentPrefs = prefs || {};
+  let hasInitialRendered = false;
+  const seenMsgKeys = new Set();
+  const getMsgKey = (m) => (m.clientMsgId ? `c:${m.clientMsgId}` : m.seq ? `s:${m.seq}` : `t:${m.createdAt}:${m.senderId}`);
 
   const wrap = el('div', {
     style: { display: 'flex', flexDirection: 'column', flex: '1', width: '100%', height: '100%', minHeight: '0' },
@@ -431,15 +434,17 @@ function buildAppleChatRoom({
         renderTextWithLinks(bubble, msg.text || '');
       }
 
+      const msgKey = getMsgKey(msg);
+      const isBrandNew = hasInitialRendered && !seenMsgKeys.has(msgKey);
+      seenMsgKeys.add(msgKey);
+
       const unread = calcUnread(msg);
       const meta = el(
         'div',
         { className: 'apple-meta' },
-        msg._pending
-          ? el('span', { className: 'apple-time', text: '전송 중' })
-          : msg._failed
+        msg._failed
           ? el('span', { className: 'apple-time', style: { color: 'var(--danger)' }, text: '실패' })
-          : unread > 0
+          : !msg._pending && unread > 0
           ? el('span', { className: 'apple-unread', text: String(unread) })
           : null,
         !sameNext ? el('span', { className: 'apple-time', text: formatTime(msg.createdAt, timeFmt) }) : null
@@ -448,7 +453,9 @@ function buildAppleChatRoom({
       msgList.appendChild(
         el(
           'div',
-          { className: `apple-msg-row ${isMe ? 'me' : 'other'} ${!samePrev ? 'group-start' : ''} ${!sameNext ? 'group-end' : ''}` },
+          {
+            className: `apple-msg-row ${isMe ? 'me' : 'other'} ${!samePrev ? 'group-start' : ''} ${!sameNext ? 'group-end' : ''} ${isBrandNew ? 'msg-enter' : ''} ${msg._pending ? 'is-pending' : ''}`,
+          },
           !isMe
             ? el('div', { style: { width: '32px', flexShrink: '0' } }, !samePrev ? avatarEl({ id: msg.senderId, name: msg.senderName || '?', size: 'sm' }) : null)
             : null,
@@ -493,6 +500,8 @@ function buildAppleChatRoom({
         )
       );
     }
+
+    hasInitialRendered = true;
 
     if (shouldStick) {
       requestAnimationFrame(() => {
@@ -541,7 +550,6 @@ function buildAppleChatRoom({
     const t = textarea.value.trim();
     if (!t) return;
     clearTimeout(typTimer);
-    if (currentPrefs.sendTypingIndicator !== false) onTypingChange(room.roomId, false);
     onSendMessage(room.roomId, t, null);
     if (currentPrefs.sound !== false) playChime(currentPrefs.soundStyle || 'chime');
     textarea.value = '';

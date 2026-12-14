@@ -18,6 +18,7 @@ function handleUpdateProfile(userId, p) {
   if (p.avatarFileId !== undefined) {
     sheet.getRange(rowIdx, 6).setValue(sanitizeCell(String(p.avatarFileId)));
   }
+  CacheService.getScriptCache().remove('users:map');
   return okResponse({ user: getUserById(userId) });
 }
 

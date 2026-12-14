@@ -7,7 +7,7 @@
  * - 알림 수신 시 열린 창이 있으면 즉시 실시간 동기화(PUSH_RECEIVED) 신호 전달
  */
 
-const CACHE_VERSION = 'echo-shell-v6';
+const CACHE_VERSION = 'echo-shell-v7';
 const STATIC_SHELL = [
   './',
   './index.html',
@@ -67,13 +67,31 @@ self.addEventListener('push', (event) => {
       const tag = String(data.tag || roomId || `echo-${Date.now()}`);
       const unreadCount = Number(data.unreadCount || 0);
 
+      // FCM data에 실려온 메시지 페이로드 추출 → 포그라운드 클라이언트에 즉시 주입
+      const parsedSeq = Number(data.seq || 0);
+      const pushMessage =
+        roomId && (parsedSeq > 0 || data.text || data.clientMsgId)
+          ? {
+              roomId,
+              seq: parsedSeq,
+              messageId: String(data.messageId || ''),
+              clientMsgId: String(data.clientMsgId || ''),
+              senderId: String(data.senderId || ''),
+              senderName: String(data.senderName || title || '상대방'),
+              type: String(data.msgType || 'text'),
+              text: String(data.text || rawBody || ''),
+              createdAt: Number(data.createdAt || Date.now()),
+              reactions: [],
+            }
+          : null;
+
       // 열린 창 목록 확인
       const clientList = await self.clients.matchAll({
         type: 'window',
         includeUncontrolled: true,
       });
 
-      // 열린 모든 창에 즉시 동기화 트리거 전달 (포그라운드에서도 메시지가 바로 뜨게 함)
+      // 열린 모든 창에 즉시 메시지/동기화 트리거 전달 (포그라운드에서도 메시지가 바로 뜨게 함)
       let isViewingSameRoomInForeground = false;
       for (const client of clientList) {
         try {
@@ -82,6 +100,7 @@ self.addEventListener('push', (event) => {
             roomId,
             title,
             body: rawBody,
+            message: pushMessage,
             receivedAt: Date.now(),
           });
         } catch {}

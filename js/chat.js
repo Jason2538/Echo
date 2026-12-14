@@ -62,6 +62,10 @@ export function renderDiscordChat({
   let searchQuery = '';
   let lastTypingSent = 0;
   let typingStopTimer = null;
+  let hasInitialRendered = false;
+  const seenMsgKeys = new Set();
+
+  const getMsgKey = (m) => (m.clientMsgId ? `c:${m.clientMsgId}` : m.seq ? `s:${m.seq}` : `t:${m.createdAt}:${m.senderId}`);
 
   const stage = el('div', { className: 'main-stage' });
 
@@ -232,8 +236,12 @@ export function renderDiscordChat({
       const doDelete = () => onDeleteMessage(channel.roomId, msg.seq);
       const doReact = (emoji) => onReact(channel.roomId, msg.seq, emoji);
 
+      const msgKey = getMsgKey(msg);
+      const isBrandNew = hasInitialRendered && !seenMsgKeys.has(msgKey);
+      seenMsgKeys.add(msgKey);
+
       const row = el('div', {
-        className: `dc-msg dc-msg-row ${!isGrouped ? 'group-start' : ''}`,
+        className: `dc-msg dc-msg-row ${!isGrouped ? 'group-start' : ''} ${isBrandNew ? 'msg-enter' : ''} ${msg._pending ? 'is-pending' : ''}`,
         dataset: { seq: String(msg.seq || '') },
       });
 
@@ -275,11 +283,9 @@ export function renderDiscordChat({
             { className: 'dc-msg-header' },
             el('span', { className: 'dc-msg-author', text: msg.senderName || '알 수 없음' }),
             el('span', { className: 'dc-msg-time', text: formatTime(msg.createdAt, timeFmt) }),
-            msg._pending
-              ? el('span', { className: 'dc-msg-time', text: '전송 중…' })
-              : msg._failed
+            msg._failed
               ? el('span', { style: { color: 'var(--danger)', fontSize: '12px', fontWeight: '700' }, text: '! 전송 실패' })
-              : unread > 0
+              : !msg._pending && unread > 0
               ? el('span', { className: 'dc-msg-unread', title: `${unread}명 안 읽음`, text: String(unread) })
               : null
           )
@@ -408,6 +414,8 @@ export function renderDiscordChat({
       msgList.appendChild(row);
     });
 
+    hasInitialRendered = true;
+
     if (shouldStick) {
       requestAnimationFrame(() => {
         msgList.scrollTop = msgList.scrollHeight;
@@ -534,9 +542,6 @@ export function renderDiscordChat({
     const text = textarea.value.trim();
     if (!text) return;
     clearTimeout(typingStopTimer);
-    if (onTypingChange && currentPrefs.sendTypingIndicator !== false) {
-      onTypingChange(channel.roomId, false);
-    }
     if (editingMsg) {
       onEditMessage(channel.roomId, editingMsg.seq, text);
       editingMsg = null;

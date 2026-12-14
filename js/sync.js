@@ -9,9 +9,9 @@ import { CONFIG } from '../config.js';
 import { callApi, sendBackgroundPresenceClear } from './api.js';
 
 const SPEED_MAP = {
-  fast: { active: 1000, list: 2500, idle: 7000 },
-  normal: { active: 1500, list: 3800, idle: 10000 },
-  eco: { active: 3000, list: 6000, idle: 14000 },
+  fast: { active: 250, list: 1500, idle: 5000 },
+  normal: { active: 600, list: 2500, idle: 8000 },
+  eco: { active: 2000, list: 5000, idle: 12000 },
 };
 
 export class SyncEngine {
@@ -23,14 +23,24 @@ export class SyncEngine {
     this.pendingImmediate = false;
     this.forceRefreshNext = false;
     this.generation = 0;
+    this.abortCtrl = null;
 
     this.openRoomId = null;
     this.knownUserVer = 0;
     this.knownRoomVer = 0;
     this.lastSeq = 0;
     this.lastActivity = Date.now();
-    this.lastFullCheck = Date.now();
+    this.lastRoomCheck = Date.now();
     this.syncSpeed = SPEED_MAP[syncSpeed] ? syncSpeed : 'fast';
+  }
+
+  _abortInFlight() {
+    if (this.abortCtrl) {
+      try {
+        this.abortCtrl.abort();
+      } catch {}
+      this.abortCtrl = null;
+    }
   }
 
   setSyncSpeed(speed) {
@@ -47,12 +57,14 @@ export class SyncEngine {
   }
 
   setOpenRoom(roomId, lastSeq = 0, knownRoomVer = 0) {
+    const roomChanged = this.openRoomId !== (roomId || null);
     this.generation += 1;
     this.openRoomId = roomId || null;
     this.knownRoomVer = knownRoomVer || 0;
     this.lastSeq = lastSeq || 0;
-    this.lastFullCheck = Date.now();
+    this.lastRoomCheck = Date.now();
     this.touch();
+    if (roomChanged) this._abortInFlight();
     if (this.running) {
       this.syncNow(false);
     }
@@ -69,12 +81,13 @@ export class SyncEngine {
     window.addEventListener('pointerdown', this._onActivity, { passive: true });
     window.addEventListener('keydown', this._onActivity, { passive: true });
     window.addEventListener('touchstart', this._onActivity, { passive: true });
-    this.schedule(80);
+    this.schedule(60);
   }
 
   stop() {
     this.running = false;
     clearTimeout(this.timer);
+    this._abortInFlight();
     document.removeEventListener('visibilitychange', this._onVis);
     window.removeEventListener('focus', this._onFocus);
     window.removeEventListener('online', this._onOnline);
@@ -95,6 +108,8 @@ export class SyncEngine {
       this.syncNow(true);
     } else {
       clearTimeout(this.timer);
+      // 진행 중이던 sync 요청을 먼저 중단해야 서버 viewing 상태가 다시 덮어써지지 않음
+      this._abortInFlight();
       // 백그라운드 전환 즉시 서버 viewing 상태 해제 → 바로 푸시 수신 가능
       sendBackgroundPresenceClear();
     }
@@ -102,6 +117,7 @@ export class SyncEngine {
 
   _onPageHide = () => {
     clearTimeout(this.timer);
+    this._abortInFlight();
     sendBackgroundPresenceClear();
   };
 
@@ -127,7 +143,7 @@ export class SyncEngine {
       this.pendingImmediate = true;
       return;
     }
-    this.schedule(20);
+    this.schedule(15);
   }
 
   _nextDelay() {
@@ -159,24 +175,30 @@ export class SyncEngine {
     this.inFlight = true;
     const reqGen = this.generation;
     const reqRoomId = this.openRoomId;
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this.abortCtrl = ctrl;
 
-    // 15초마다 한 번은 강제로 roomVer=0을 보내 GAS CacheService 초기화로 인한 누락 방지
     const now = Date.now();
-    const shouldForce = this.forceRefreshNext || (Boolean(reqRoomId) && now - this.lastFullCheck > 15000);
+    // 명시적 강제 복귀(백그라운드 복귀/네트워크 복구) 시에만 userVer 포함 전체 재확인,
+    // 평상시에는 45초마다 현재 방(roomVer)만 가볍게 재검증해 불필요한 전체 시트 스캔 방지!
+    const forceFull = this.forceRefreshNext;
+    const periodicRoomCheck = Boolean(reqRoomId) && now - this.lastRoomCheck > 45000;
     this.forceRefreshNext = false;
-    if (shouldForce) this.lastFullCheck = now;
+    if (forceFull || periodicRoomCheck) this.lastRoomCheck = now;
 
     try {
       const res = await callApi(
         'sync',
         {
-          knownUserVer: shouldForce ? 0 : this.knownUserVer,
+          knownUserVer: forceFull ? 0 : this.knownUserVer,
           openRoomId: reqRoomId,
-          knownRoomVer: shouldForce ? 0 : this.knownRoomVer,
+          knownRoomVer: forceFull || periodicRoomCheck ? 0 : this.knownRoomVer,
           lastSeq: this.lastSeq,
         },
-        { retries: 1, timeoutMs: 12000 }
+        { retries: 0, timeoutMs: 10000, signal: ctrl?.signal }
       );
+
+      if (res.aborted) return;
 
       // 요청 도중 사용자가 다른 방으로 이동했다면 이전 응답의 방 버전은 무시
       if (res.ok && res.data) {
@@ -192,11 +214,12 @@ export class SyncEngine {
         }
       }
     } finally {
+      if (this.abortCtrl === ctrl) this.abortCtrl = null;
       this.inFlight = false;
       if (this.running && document.visibilityState === 'visible') {
         if (this.pendingImmediate) {
           this.pendingImmediate = false;
-          this.schedule(40);
+          this.schedule(25);
         } else {
           this.schedule();
         }

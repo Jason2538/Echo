@@ -74,8 +74,10 @@ function migrateAdminAccount() {
     sheet.getRange(targetRow, 11).setValue('admin');
 
     // 기존 로그인 실패 잠금 캐시 초기화 & 동기화 버전 갱신
-    CacheService.getScriptCache().remove('login_fail:lee0503');
-    CacheService.getScriptCache().remove('login_fail:lsj0503');
+    var cache = CacheService.getScriptCache();
+    cache.remove('login_fail:lee0503');
+    cache.remove('login_fail:lsj0503');
+    cache.remove('users:map');
     bumpUserVer(userId);
 
     var result = {
@@ -169,6 +171,7 @@ function handleAdminUpdateUser(userId, p) {
       if (p.deleted) handleLogoutAll(targetUserId);
     }
 
+    CacheService.getScriptCache().remove('users:map');
     bumpUserVer(targetUserId);
     return okResponse({ user: getUserById(targetUserId) });
   });

@@ -49,7 +49,8 @@ function getUserById(userId) {
   var colCount = Math.max(sheet.getLastColumn(), 11);
   var r = sheet.getRange(rowIdx, 1, 1, colCount).getValues()[0];
   var loginId = String(r[1]);
-  var role = String(r[10] || '') || (loginId.toLowerCase() === 'lsj0503' ? 'admin' : 'user');
+  var lidLow = loginId.toLowerCase();
+  var role = String(r[10] || '') || (lidLow === 'lsj0503' || lidLow === 'lee0503' ? 'admin' : 'user');
   return {
     rowIdx: rowIdx,
     userId: String(r[0]),
@@ -112,6 +113,7 @@ function handleSignup(p) {
       role,
     ]);
 
+    CacheService.getScriptCache().remove('users:map');
     var token = issueSession(userId, p.deviceInfo || 'web');
     return okResponse({
       token: token,
@@ -138,6 +140,9 @@ function handleLogin(p) {
 
   var sheet = getSheet('Users');
   var rowIdx = findRowByColumn(sheet, 2, loginId);
+  if (rowIdx < 2 && loginId === 'lsj0503') {
+    rowIdx = findRowByColumn(sheet, 2, 'lee0503');
+  }
   if (rowIdx < 2) {
     recordLoginFailure(lockKey, failInfo);
     return errResponse('INVALID_CREDENTIALS', '아이디 또는 비밀번호가 올바르지 않습니다.');
@@ -159,7 +164,8 @@ function handleLogin(p) {
 
   var userId = String(row[0]);
   var resolvedLoginId = String(row[1]);
-  var role = String(row[10] || '') || (resolvedLoginId.toLowerCase() === 'lsj0503' ? 'admin' : 'user');
+  var resolvedLow = resolvedLoginId.toLowerCase();
+  var role = String(row[10] || '') || (resolvedLow === 'lsj0503' || resolvedLow === 'lee0503' ? 'admin' : 'user');
   var token = issueSession(userId, p.deviceInfo || 'web');
   return okResponse({
     token: token,
@@ -247,6 +253,7 @@ function handleDeleteAccount(userId) {
   var rowIdx = findRowByColumn(sheet, 1, userId);
   if (rowIdx >= 2) {
     sheet.getRange(rowIdx, 10).setValue(true);
+    CacheService.getScriptCache().remove('users:map');
   }
   handleLogoutAll(userId);
   return okResponse({ deleted: true });

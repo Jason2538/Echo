@@ -463,7 +463,7 @@ export function openExpandedSettingsModal({
       const diagBox = el('div', { className: 'list-card', style: { padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '8px' } });
       diagBox.appendChild(el('div', { style: { fontSize: '13px', color: 'var(--text-secondary)' }, text: '기기 푸시 상태 확인 중…' }));
 
-      getPushDiagnostics().then((d) => {
+      Promise.all([getPushDiagnostics(), pingServer()]).then(([d, pingRes]) => {
         diagBox.innerHTML = '';
         const permChip =
           d.permission === 'granted'
@@ -477,9 +477,20 @@ export function openExpandedSettingsModal({
         const tokenChip = d.tokenRegistered
           ? el('span', { className: 'status-chip ok', text: `기기 등록됨 (${d.platform})` })
           : el('span', { className: 'status-chip warn', text: '기기 미등록' });
+        const serverPushChip = pingRes.ok
+          ? pingRes.data?.pushConfigured
+            ? el('span', { className: 'status-chip ok', text: `서버 FCM: 활성 (${pingRes.latencyMs}ms)` })
+            : el('span', { className: 'status-chip err', text: '서버 FCM: 미설정' })
+          : el('span', { className: 'status-chip warn', text: '서버 응답 지연' });
 
         diagBox.append(
-          el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } }, permChip, swChip, tokenChip),
+          el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } }, permChip, swChip, tokenChip, serverPushChip),
+          d.lastPushError
+            ? el('div', {
+                style: { fontSize: '12.5px', color: 'var(--danger)', lineHeight: '1.45' },
+                text: `최근 푸시 오류: ${d.lastPushError}`,
+              })
+            : null,
           d.iosNeedsInstall
             ? el('div', {
                 style: { fontSize: '12.5px', color: 'var(--warning)', lineHeight: '1.45' },
@@ -488,8 +499,8 @@ export function openExpandedSettingsModal({
             : el('div', {
                 style: { fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: '1.45' },
                 text: d.tokenRegistered
-                  ? '앱을 닫거나 화면을 잠가도 새 메시지가 스마트폰·태블릿 알림으로 도착합니다.'
-                  : '아래 "백그라운드 푸시 알림" 스위치를 켜거나 "이 기기 푸시 등록" 버튼을 눌러 활성화해 주세요.',
+                  ? '앱을 닫거나 화면을 잠가도 새 메시지가 스마트폰·태블릿 알림으로 도착합니다. (도착하지 않으면 관리자 탭에서 통합 Code.gs를 1회 반영해 주세요.)'
+                  : '아래 "백그라운드 푸시 알림" 스위치를 켜거나 "이 기기 푸시 토큰 강제 재등록" 버튼을 눌러 활성화해 주세요.',
               })
         );
       });
@@ -543,9 +554,9 @@ export function openExpandedSettingsModal({
           el('div', { className: 'list-section-title', text: '실시간 메시지 동기화 속도' }),
           makeSegmented(
             [
-              { id: 'fast', label: '초고속 (1초)' },
-              { id: 'normal', label: '균형 (1.5초)' },
-              { id: 'eco', label: '절전 (3초)' },
+              { id: 'fast', label: '초고속 (즉시)' },
+              { id: 'normal', label: '균형 (0.6초)' },
+              { id: 'eco', label: '절전 (2초)' },
             ],
             prefs.syncSpeed || 'fast',
             (id) => updatePref({ syncSpeed: id }, { updateSyncSpeed: true })
@@ -568,13 +579,13 @@ export function openExpandedSettingsModal({
                 if (!prefs.notifications) {
                   const res = await requestNotificationPermission();
                   if (res === 'granted') {
-                    await updatePref({ notifications: true });
+                    await updatePref({ notifications: true, notificationsUserDisabled: false });
                   } else {
                     renderTabBody();
                   }
                 } else {
                   await disablePushNotifications();
-                  await updatePref({ notifications: false });
+                  await updatePref({ notifications: false, notificationsUserDisabled: true });
                   showToast('이 기기의 백그라운드 푸시 알림을 껐습니다.');
                 }
               },
@@ -651,7 +662,7 @@ export function openExpandedSettingsModal({
                     Notification.permission === 'granted'
                       ? await ensurePushSynced({ silent: false })
                       : { ok: (await requestNotificationPermission()) === 'granted' };
-                  if (res.ok) await updatePref({ notifications: true });
+                  if (res.ok) await updatePref({ notifications: true, notificationsUserDisabled: false });
                   else renderTabBody();
                 },
               },
@@ -837,19 +848,43 @@ export function openExpandedSettingsModal({
       );
       bodyWrap.appendChild(adminBody);
 
-      const copyGasFile = async (fileName) => {
+      const copyTextSafe = async (text) => {
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+            return true;
+          }
+        } catch {}
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          const ok = document.execCommand('copy');
+          ta.remove();
+          return ok;
+        } catch {
+          return false;
+        }
+      };
+
+      const copyGasFile = async (fileName, label) => {
         try {
           const resp = await fetch(`./gas/${fileName}`, { cache: 'no-store' });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const code = await resp.text();
-          await navigator.clipboard.writeText(code);
-          showToast(`${fileName} 코드를 클립보드에 복사했습니다!`);
+          const copied = await copyTextSafe(code);
+          if (!copied) throw new Error('클립보드 복사 권한 필요');
+          showToast(`${label || fileName} 코드를 복사했습니다! (${Math.round(code.length / 1024)}KB)`);
         } catch (err) {
           showToast(`${fileName} 복사 실패: ${err?.message || '권한 확인 필요'}`);
         }
       };
 
-      const renderFallbackAdmin = () => {
+      const renderFallbackAdmin = (pingRes) => {
         // 기존 배포된 GAS에서 이미 가져온 실시간 데이터(방/친구/멤버/저장공간)로 기본 관리자 화면 즉시 제공
         const knownMap = new Map();
         if (state.me?.userId) knownMap.set(state.me.userId, { ...state.me, role: 'admin' });
@@ -869,7 +904,8 @@ export function openExpandedSettingsModal({
         });
         const searchResultBox = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } });
 
-        const doSearchUser = async () => {
+        const doSearchUser = async (e) => {
+          if (e) e.preventDefault();
           const q = searchInput.value.trim().toLowerCase();
           if (!q) return showToast('검색할 아이디를 입력해 주세요.');
           searchResultBox.innerHTML = '';
@@ -888,7 +924,12 @@ export function openExpandedSettingsModal({
             );
             return;
           }
-          found.forEach((u) => {
+          found.forEach((rawU) => {
+            const lid = String(rawU.loginId || '').toLowerCase();
+            const isTarget = lid === 'lee0503' || lid === 'lsj0503';
+            const u = isTarget
+              ? { ...rawU, loginId: 'lsj0503', displayName: rawU.displayName === '이서준' ? 'ㅇㅅㅈ' : rawU.displayName, role: 'admin' }
+              : rawU;
             searchResultBox.appendChild(
               el(
                 'div',
@@ -897,7 +938,12 @@ export function openExpandedSettingsModal({
                 el(
                   'div',
                   { className: 'list-row-main' },
-                  el('div', { className: 'list-row-title', text: u.displayName || '(이름 없음)' }),
+                  el(
+                    'div',
+                    { className: 'list-row-title' },
+                    u.displayName || '(이름 없음)',
+                    isAdminAccount(u) ? el('span', { className: 'admin-badge', text: '관리자' }) : null
+                  ),
                   el('div', { className: 'list-row-sub', text: `@${u.loginId}` })
                 ),
                 el('button', {
@@ -906,7 +952,7 @@ export function openExpandedSettingsModal({
                   style: { minHeight: '30px', padding: '0 10px', fontSize: '12px' },
                   text: '친구 추가',
                   onClick: async () => {
-                    const ar = await callApi('addFriend', { loginId: u.loginId });
+                    const ar = await callApi('addFriend', { loginId: rawU.loginId });
                     if (ar.ok) showToast(`${u.displayName}님을 친구로 추가했습니다.`);
                     else showToast(ar.error?.message || '추가 실패');
                   },
@@ -916,7 +962,69 @@ export function openExpandedSettingsModal({
           });
         };
 
+        const individualDetails = el(
+          'details',
+          { style: { fontSize: '12.5px', color: 'var(--text-secondary)' } },
+          el('summary', { style: { cursor: 'pointer', fontWeight: '600', padding: '4px 0' }, text: '개별 .gs 파일별로 따로 복사하기' }),
+          el(
+            'div',
+            { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px', marginTop: '8px' } },
+            ['Main.gs', 'Auth.gs', 'Admin.gs', 'Rooms.gs', 'Messages.gs', 'Sync.gs', 'Push.gs', 'Setup.gs'].map((fname) =>
+              el('button', {
+                type: 'button',
+                className: 'btn btn-secondary',
+                style: { minHeight: '32px', fontSize: '12px' },
+                text: `${fname} 복사`,
+                onClick: () => copyGasFile(fname),
+              })
+            )
+          )
+        );
+
         adminBody.append(
+          el(
+            'div',
+            { className: 'list-section', style: { marginBottom: '0' } },
+            el('div', { className: 'list-section-title', text: '속도 · 푸시 · 전체 관리자 기능 1회 업그레이드 (권장)' }),
+            el(
+              'div',
+              { className: 'list-card', style: { padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px', borderColor: 'var(--accent)' } },
+              el(
+                'div',
+                { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
+                pingRes?.ok
+                  ? el('span', { className: 'status-chip ok', text: `GAS 응답: ${pingRes.latencyMs}ms` })
+                  : el('span', { className: 'status-chip warn', text: 'GAS 상태 확인 중' }),
+                pingRes?.data?.pushConfigured
+                  ? el('span', { className: 'status-chip ok', text: '서버 FCM: 설정됨' })
+                  : el('span', { className: 'status-chip warn', text: '서버 FCM: 확인 필요' }),
+                el('span', { className: 'status-chip warn', text: '구버전 Apps Script 실행 중' })
+              ),
+              el('div', {
+                style: { fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: '1.55' },
+                text: '현재 Google Apps Script가 구버전이어서 메시지 지연·백그라운드 푸시 차단·고급 관리자 API 미지원 상태입니다. 아래 통합 코드 1개를 복사해 Apps Script에 붙여넣고 [배포 → 배포 관리 → 새 버전]으로 저장하면 3가지가 한 번에 해결됩니다.',
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn-primary btn-block',
+                style: { minHeight: '40px', fontSize: '13.5px', fontWeight: '700' },
+                text: '통합 서버 코드 1번에 복사 (ALL_IN_ONE_Code.gs)',
+                onClick: () => copyGasFile('ALL_IN_ONE_Code.gs', '통합 Code.gs'),
+              }),
+              el(
+                'div',
+                { style: { display: 'flex', gap: '8px' } },
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-secondary',
+                  style: { flex: '1', minHeight: '34px', fontSize: '12.5px' },
+                  text: '적용 완료 · 다시 연결 확인',
+                  onClick: () => loadAdmin(),
+                })
+              ),
+              individualDetails
+            )
+          ),
           el(
             'div',
             { className: 'list-section', style: { marginBottom: '0' } },
@@ -935,18 +1043,21 @@ export function openExpandedSettingsModal({
             { className: 'list-section', style: { marginBottom: '0' } },
             el('div', { className: 'list-section-title', text: '서버 회원 검색' }),
             el(
-              'div',
-              { className: 'list-card', style: { padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '8px' } },
+              'form',
+              {
+                className: 'list-card',
+                style: { padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '8px' },
+                onSubmit: doSearchUser,
+              },
               el(
                 'div',
                 { style: { display: 'flex', gap: '8px' } },
                 searchInput,
                 el('button', {
-                  type: 'button',
+                  type: 'submit',
                   className: 'btn btn-primary',
                   style: { minHeight: '40px', padding: '0 14px', flexShrink: '0' },
                   text: '검색',
-                  onClick: doSearchUser,
                 })
               ),
               searchResultBox
@@ -1037,48 +1148,15 @@ export function openExpandedSettingsModal({
                     )
                   )
             )
-          ),
-          el(
-            'div',
-            { className: 'list-section', style: { marginBottom: '0' } },
-            el('div', { className: 'list-section-title', text: '고급 서버 관리 기능 활성화 (선택 · 1분 설정)' }),
-            el(
-              'div',
-              { className: 'list-card', style: { padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' } },
-              el('div', {
-                style: { fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: '1.55' },
-                text: '전체 회원 편집·초대 코드 변경·전체 공지 푸시 기능을 쓰려면 Google Apps Script 편집기에 아래 4개 파일을 붙여넣고 [배포 → 배포 관리 → 새 버전]으로 저장해 주세요.',
-              }),
-              el(
-                'div',
-                { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '8px' } },
-                ['Admin.gs', 'Main.gs', 'Auth.gs', 'Setup.gs'].map((fname) =>
-                  el('button', {
-                    type: 'button',
-                    className: 'btn btn-secondary',
-                    style: { minHeight: '34px', fontSize: '12.5px' },
-                    text: `${fname} 코드 복사`,
-                    onClick: () => copyGasFile(fname),
-                  })
-                )
-              ),
-              el('button', {
-                type: 'button',
-                className: 'btn btn-primary btn-block',
-                style: { minHeight: '36px', fontSize: '13px' },
-                text: 'Apps Script 업데이트 완료 · 다시 연결 확인',
-                onClick: () => loadAdmin(),
-              })
-            )
           )
         );
       };
 
       const loadAdmin = async () => {
-        const res = await callApi('adminOverview');
+        const [res, pingRes] = await Promise.all([callApi('adminOverview', {}, { retries: 0 }), pingServer()]);
         adminBody.innerHTML = '';
         if (!res.ok) {
-          renderFallbackAdmin();
+          renderFallbackAdmin(pingRes);
           return;
         }
 

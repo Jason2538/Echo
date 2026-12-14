@@ -38,8 +38,8 @@ function doPost(e) {
       return errResponse(authErr.message || 'AUTH_REQUIRED', '로그인이 필요합니다.');
     }
 
-    // 사용자별 전체 요청 속도 제한 (초당 5회)
-    if (!checkRateLimit(userId, 'all', 5, 1)) {
+    // 사용자별 전체 요청 속도 제한 (초당 15회 — 실시간 동기화·전송·읽음 동시 요청 충돌 방지)
+    if (!checkRateLimit(userId, 'all', 15, 1)) {
       return errResponse('RATE_LIMITED', '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.');
     }
 

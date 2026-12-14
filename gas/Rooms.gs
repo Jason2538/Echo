@@ -3,12 +3,86 @@
  * - openDm(고정 dm_A_B), createGroup, listRooms, roomInfo, invite, leaveRoom, renameRoom, setRoomAvatar, setMute, setPin
  */
 
-/** 방 멤버 여부 확인 */
+/** 방 멤버 목록 캐시 (180초 — handleSend/handleSync/handlePush 시트 풀스캔 제거) */
+function getRoomMembersCached(roomId) {
+  var key = 'rm:' + roomId;
+  var cached = cacheGetJson(key);
+  if (cached && Array.isArray(cached.members)) return cached.members;
+
+  var rows = getSheet('RoomMembers').getDataRange().getValues();
+  var members = [];
+  for (var i = 1; i < rows.length; i++) {
+    if (String(rows[i][0]) === roomId && !rows[i][6]) {
+      members.push({
+        userId: String(rows[i][1]),
+        rowIdx: i + 1,
+        lastReadSeq: Number(rows[i][3] || 0),
+        muted: Boolean(rows[i][4]),
+        pinned: Boolean(rows[i][5]),
+      });
+    }
+  }
+  cachePutJson(key, { members: members }, 180);
+  return members;
+}
+
+function invalidateRoomMembersCache(roomId) {
+  CacheService.getScriptCache().remove('rm:' + roomId);
+}
+
+function updateRoomMemberReadCache(roomId, userId, seq) {
+  var key = 'rm:' + roomId;
+  var cached = cacheGetJson(key);
+  if (!cached || !Array.isArray(cached.members)) return;
+  for (var i = 0; i < cached.members.length; i++) {
+    if (cached.members[i].userId === userId) {
+      cached.members[i].lastReadSeq = Math.max(Number(cached.members[i].lastReadSeq || 0), Number(seq || 0));
+      break;
+    }
+  }
+  cachePutJson(key, cached, 180);
+}
+
+function getRoomMetaCached(roomId) {
+  var key = 'roommeta:' + roomId;
+  var cached = cacheGetJson(key);
+  if (cached && cached.rowIdx) return cached;
+  var sh = getSheet('Rooms');
+  var idx = findRowByColumn(sh, 1, roomId);
+  if (idx < 2) return null;
+  var r = sh.getRange(idx, 1, 1, 4).getValues()[0];
+  var meta = { rowIdx: idx, type: String(r[1] || 'dm'), title: String(r[2] || ''), avatarFileId: String(r[3] || '') };
+  cachePutJson(key, meta, 300);
+  return meta;
+}
+
+function invalidateRoomMetaCache(roomId) {
+  CacheService.getScriptCache().remove('roommeta:' + roomId);
+}
+
+/** 방 멤버 여부 확인 (캐시 우선 — 빠른 검증용) */
+function isRoomMemberFast(roomId, userId) {
+  var members = getRoomMembersCached(roomId);
+  for (var i = 0; i < members.length; i++) {
+    if (members[i].userId === userId) return members[i];
+  }
+  return null;
+}
+
+/** 방 멤버 여부 확인 (시트 행 정보 포함) */
 function getRoomMemberRow(roomId, userId) {
+  var fast = isRoomMemberFast(roomId, userId);
+  if (fast) {
+    return {
+      rowIdx: fast.rowIdx,
+      data: [roomId, fast.userId, 0, fast.lastReadSeq, fast.muted, fast.pinned, ''],
+    };
+  }
   var sheet = getSheet('RoomMembers');
   var rows = sheet.getDataRange().getValues();
   for (var i = 1; i < rows.length; i++) {
     if (String(rows[i][0]) === roomId && String(rows[i][1]) === userId && !rows[i][6]) {
+      invalidateRoomMembersCache(roomId);
       return { rowIdx: i + 1, data: rows[i] };
     }
   }
@@ -16,13 +90,9 @@ function getRoomMemberRow(roomId, userId) {
 }
 
 function getActiveRoomMemberIds(roomId) {
-  var rows = getSheet('RoomMembers').getDataRange().getValues();
+  var members = getRoomMembersCached(roomId);
   var ids = [];
-  for (var i = 1; i < rows.length; i++) {
-    if (String(rows[i][0]) === roomId && !rows[i][6]) {
-      ids.push(String(rows[i][1]));
-    }
-  }
+  for (var i = 0; i < members.length; i++) ids.push(members[i].userId);
   return ids;
 }
 
@@ -45,6 +115,8 @@ function handleOpenDm(userId, p) {
       var rmSheet = getSheet('RoomMembers');
       rmSheet.appendRow([roomId, pair[0], now, 0, false, false, '']);
       rmSheet.appendRow([roomId, pair[1], now, 0, false, false, '']);
+      invalidateRoomMembersCache(roomId);
+      invalidateRoomMetaCache(roomId);
       bumpUserVer(pair[0]);
       bumpUserVer(pair[1]);
     } else {
@@ -54,6 +126,7 @@ function handleOpenDm(userId, p) {
       for (var i = 1; i < rows.length; i++) {
         if (String(rows[i][0]) === roomId && String(rows[i][1]) === userId && rows[i][6]) {
           rm.getRange(i + 1, 7).setValue('');
+          invalidateRoomMembersCache(roomId);
           bumpUserVer(userId);
         }
       }
@@ -83,6 +156,8 @@ function handleCreateGroup(userId, p) {
       rm.appendRow([roomId, unique[j], now, 0, false, false, '']);
       bumpUserVer(unique[j]);
     }
+    invalidateRoomMembersCache(roomId);
+    invalidateRoomMetaCache(roomId);
     return okResponse({ roomId: roomId, title: title });
   });
 }
@@ -180,6 +255,7 @@ function handleInvite(userId, p) {
       bumpUserVer(ids[i]);
     }
   }
+  invalidateRoomMembersCache(roomId);
   bumpRoomVer(roomId);
   return okResponse({ invited: ids.length });
 }
@@ -189,6 +265,7 @@ function handleLeaveRoom(userId, p) {
   var mem = getRoomMemberRow(roomId, userId);
   if (!mem) return errResponse('NOT_FOUND', '이미 나간 방입니다.');
   getSheet('RoomMembers').getRange(mem.rowIdx, 7).setValue(Date.now());
+  invalidateRoomMembersCache(roomId);
   bumpUserVer(userId);
   bumpRoomVer(roomId);
   return okResponse({ left: true });
@@ -203,6 +280,7 @@ function handleRenameRoom(userId, p) {
   var idx = findRowByColumn(sh, 1, roomId);
   if (idx < 2) return errResponse('NOT_FOUND', '방을 찾을 수 없습니다.');
   sh.getRange(idx, 3).setValue(sanitizeCell(title));
+  invalidateRoomMetaCache(roomId);
   var ids = getActiveRoomMemberIds(roomId);
   for (var i = 0; i < ids.length; i++) bumpUserVer(ids[i]);
   bumpRoomVer(roomId);
@@ -215,22 +293,27 @@ function handleSetRoomAvatar(userId, p) {
   var sh = getSheet('Rooms');
   var idx = findRowByColumn(sh, 1, roomId);
   if (idx >= 2) sh.getRange(idx, 4).setValue(sanitizeCell(String(p.avatarFileId || '')));
+  invalidateRoomMetaCache(roomId);
   bumpRoomVer(roomId);
   return okResponse({ ok: true });
 }
 
 function handleSetMute(userId, p) {
-  var mem = getRoomMemberRow(String(p.roomId || ''), userId);
+  var roomId = String(p.roomId || '');
+  var mem = getRoomMemberRow(roomId, userId);
   if (!mem) return errResponse('FORBIDDEN', '권한이 없습니다.');
   getSheet('RoomMembers').getRange(mem.rowIdx, 5).setValue(Boolean(p.muted));
+  invalidateRoomMembersCache(roomId);
   bumpUserVer(userId);
   return okResponse({ muted: Boolean(p.muted) });
 }
 
 function handleSetPin(userId, p) {
-  var mem = getRoomMemberRow(String(p.roomId || ''), userId);
+  var roomId = String(p.roomId || '');
+  var mem = getRoomMemberRow(roomId, userId);
   if (!mem) return errResponse('FORBIDDEN', '권한이 없습니다.');
   getSheet('RoomMembers').getRange(mem.rowIdx, 6).setValue(Boolean(p.pinned));
+  invalidateRoomMembersCache(roomId);
   bumpUserVer(userId);
   return okResponse({ pinned: Boolean(p.pinned) });
 }

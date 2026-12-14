@@ -74,10 +74,12 @@ export function sendBackgroundPresenceClear() {
       knownRoomVer: 0,
       lastSeq: 0,
     });
+    let sent = false;
     if (navigator.sendBeacon) {
       const blob = new Blob([body], { type: 'text/plain;charset=utf-8' });
-      navigator.sendBeacon(url, blob);
-    } else {
+      sent = navigator.sendBeacon(url, blob);
+    }
+    if (!sent) {
       fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -115,7 +117,7 @@ export async function pingServer(overrideUrl = '') {
  * Apps Script 단일 엔드포인트(doPost) 호출
  * @param {string} action - API 액션명
  * @param {object} params - 요청 파라미터
- * @param {object} opts - { retries, silent, timeoutMs }
+ * @param {object} opts - { retries, silent, timeoutMs, signal }
  */
 export async function callApi(action, params = {}, opts = {}) {
   const url = getActiveGasUrl();
@@ -127,11 +129,19 @@ export async function callApi(action, params = {}, opts = {}) {
   const payload = JSON.stringify({ action, token, ...params });
   const maxRetries = opts.retries ?? 2;
   const timeoutMs = opts.timeoutMs ?? 20000;
+  const extSignal = opts.signal || null;
   let attempt = 0;
-  let delay = 500;
+  let delay = 400;
 
   while (true) {
+    if (extSignal?.aborted) {
+      return { ok: false, aborted: true, error: { code: 'ABORTED', message: '요청이 취소되었습니다.' } };
+    }
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const onExtAbort = () => ctrl?.abort();
+    if (extSignal && ctrl) {
+      extSignal.addEventListener('abort', onExtAbort, { once: true });
+    }
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     try {
       const res = await fetch(url, {
@@ -142,6 +152,7 @@ export async function callApi(action, params = {}, opts = {}) {
         signal: ctrl?.signal,
       });
       if (timer) clearTimeout(timer);
+      if (extSignal && ctrl) extSignal.removeEventListener('abort', onExtAbort);
       if (res.status === 429 || res.status >= 500) {
         throw new Error(`HTTP_${res.status}`);
       }
@@ -153,6 +164,10 @@ export async function callApi(action, params = {}, opts = {}) {
       return json;
     } catch (err) {
       if (timer) clearTimeout(timer);
+      if (extSignal && ctrl) extSignal.removeEventListener('abort', onExtAbort);
+      if (extSignal?.aborted) {
+        return { ok: false, aborted: true, error: { code: 'ABORTED', message: '요청이 취소되었습니다.' } };
+      }
       attempt += 1;
       notifyConnection('reconnecting');
       if (attempt > maxRetries) {
@@ -165,7 +180,7 @@ export async function callApi(action, params = {}, opts = {}) {
         };
       }
       await new Promise((r) => setTimeout(r, delay));
-      delay = Math.min(delay * 2, 6000);
+      delay = Math.min(delay * 2, 5000);
     }
   }
 }

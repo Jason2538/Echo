@@ -57,7 +57,7 @@ function handleSync(userId, p) {
     payload.rooms = JSON.parse(handleListRooms(userId).getContent()).data.rooms;
   }
 
-  if (roomChanged && getRoomMemberRow(openRoomId, userId)) {
+  if (roomChanged && isRoomMemberFast(openRoomId, userId)) {
     var recent = getRecentMessagesFromCache(openRoomId);
     var newMessages = [];
     var cacheCoversGap = Boolean(recent && recent.length > 0 && (lastSeq === 0 || recent[0].seq <= lastSeq + 1));
@@ -67,7 +67,7 @@ function handleSync(userId, p) {
       var reactMap = buildReactionsMap(openRoomId);
       for (var m = 0; m < recent.length; m++) {
         if (recent[m].seq > lastSeq) {
-          recent[m].senderName = (usersMap[recent[m].senderId] || {}).displayName || '알 수 없음';
+          recent[m].senderName = (usersMap[recent[m].senderId] || {}).displayName || recent[m].senderName || '알 수 없음';
           recent[m].reactions = reactMap[recent[m].seq] || [];
           newMessages.push(recent[m]);
         }
@@ -78,13 +78,11 @@ function handleSync(userId, p) {
     }
     payload.newMessages = newMessages;
 
-    // 멤버별 lastReadSeq 반환
-    var rmRows = getSheet('RoomMembers').getDataRange().getValues();
+    // 캐시된 멤버별 lastReadSeq 반환 (RoomMembers 시트 풀스캔 제거)
+    var cachedMembers = getRoomMembersCached(openRoomId);
     var reads = {};
-    for (var r = 1; r < rmRows.length; r++) {
-      if (String(rmRows[r][0]) === openRoomId && !rmRows[r][6]) {
-        reads[String(rmRows[r][1])] = Number(rmRows[r][3] || 0);
-      }
+    for (var r = 0; r < cachedMembers.length; r++) {
+      reads[cachedMembers[r].userId] = Number(cachedMembers[r].lastReadSeq || 0);
     }
     payload.memberReads = reads;
   }
@@ -119,6 +117,7 @@ function handleMarkRead(userId, p) {
   var current = Number(mem.data[3] || 0);
   if (seq > current) {
     getSheet('RoomMembers').getRange(mem.rowIdx, 4).setValue(seq);
+    updateRoomMemberReadCache(roomId, userId, seq);
     bumpRoomVer(roomId);
     bumpUserVer(userId);
   }

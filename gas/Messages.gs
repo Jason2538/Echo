@@ -22,7 +22,8 @@ function handleSend(userId, p) {
   if (type === 'text' && (!text.trim() || text.length > MAX_TEXT_LEN)) {
     return errResponse('INVALID_TEXT', '메시지는 1~5,000자여야 합니다.');
   }
-  if (!getRoomMemberRow(roomId, userId)) {
+  var memFast = isRoomMemberFast(roomId, userId);
+  if (!memFast) {
     return errResponse('FORBIDDEN', '이 채팅방의 멤버가 아닙니다.');
   }
 
@@ -32,9 +33,13 @@ function handleSend(userId, p) {
     if (dup) return okResponse({ message: dup, deduplicated: true });
   }
 
+  var usersMap = buildUsersMap();
+  var senderName = (usersMap[userId] && usersMap[userId].displayName) || '사용자';
+
   var saved = withLock(function () {
     var roomsSheet = getSheet('Rooms');
-    var roomIdx = findRowByColumn(roomsSheet, 1, roomId);
+    var roomMeta = getRoomMetaCached(roomId);
+    var roomIdx = roomMeta ? roomMeta.rowIdx : findRowByColumn(roomsSheet, 1, roomId);
     if (roomIdx < 2) throw new Error('ROOM_NOT_FOUND');
 
     var lastSeq = Number(roomsSheet.getRange(roomIdx, 7).getValue() || 0);
@@ -64,9 +69,11 @@ function handleSend(userId, p) {
 
     roomsSheet.getRange(roomIdx, 7, 1, 3).setValues([[nextSeq, sanitizeCell(preview), now]]);
 
-    // 보낸 사람 lastReadSeq 갱신
-    var mem = getRoomMemberRow(roomId, userId);
-    if (mem) getSheet('RoomMembers').getRange(mem.rowIdx, 4).setValue(nextSeq);
+    // 보낸 사람 lastReadSeq 갱신 (캐시된 rowIdx 사용 — 시트 풀스캔 제거)
+    if (memFast.rowIdx >= 2) {
+      getSheet('RoomMembers').getRange(memFast.rowIdx, 4).setValue(nextSeq);
+      updateRoomMemberReadCache(roomId, userId, nextSeq);
+    }
 
     var msgObj = {
       roomId: roomId,
@@ -74,6 +81,7 @@ function handleSend(userId, p) {
       messageId: messageId,
       clientMsgId: clientMsgId,
       senderId: userId,
+      senderName: senderName,
       type: type,
       text: text,
       fileId: String(p.fileId || ''),
@@ -90,6 +98,16 @@ function handleSend(userId, p) {
     if (clientMsgId) cachePutJson('dedup:' + roomId + ':' + clientMsgId, msgObj, 600);
     appendRecentMessageCache(roomId, msgObj);
 
+    // 전송 즉시 입력 중 상태 자동 해제 (클라이언트 별도 typing=false 호출 불필요)
+    try {
+      var tKey = 'typing:' + roomId;
+      var tMap = cacheGetJson(tKey);
+      if (tMap && tMap[userId]) {
+        delete tMap[userId];
+        cachePutJson(tKey, tMap, 15);
+      }
+    } catch (te) {}
+
     var memberIds = getActiveRoomMemberIds(roomId);
     for (var i = 0; i < memberIds.length; i++) bumpUserVer(memberIds[i]);
     bumpRoomVer(roomId);
@@ -97,9 +115,9 @@ function handleSend(userId, p) {
     return { msgObj: msgObj, preview: preview, memberIds: memberIds };
   });
 
-  // 푸시 알림 비동기 성격 발송 (오류가 전송 자체를 막지 않게 try/catch)
+  // 푸시 알림 발송 (실시간 메시지 페이로드 포함 → 수신 기기 즉시 표시 + 백그라운드 알림)
   try {
-    sendRoomMessagePush(roomId, userId, saved.preview, saved.memberIds);
+    sendRoomMessagePush(roomId, userId, saved.preview, saved.memberIds, saved.msgObj);
   } catch (e) {}
 
   return okResponse({ message: saved.msgObj, roomVer: getVer('ver:room:' + roomId) });
@@ -182,6 +200,10 @@ function rowToMessage(r, usersMap, reactionsMap) {
 }
 
 function buildReactionsMap(roomId) {
+  var cacheKey = 'react:' + roomId;
+  var cached = cacheGetJson(cacheKey);
+  if (cached) return cached;
+
   var rows = getSheet('Reactions').getDataRange().getValues();
   var bySeq = {};
   for (var i = 1; i < rows.length; i++) {
@@ -201,6 +223,7 @@ function buildReactionsMap(roomId) {
       return { emoji: em, users: bySeq[k][em] };
     });
   }
+  cachePutJson(cacheKey, result, 180);
   return result;
 }
 
@@ -265,11 +288,13 @@ function handleReact(userId, p) {
   for (var i = rows.length - 1; i >= 1; i--) {
     if (String(rows[i][0]) === roomId && Number(rows[i][1]) === seq && String(rows[i][2]) === userId && String(rows[i][3]) === emoji) {
       sheet.deleteRow(i + 1);
+      CacheService.getScriptCache().remove('react:' + roomId);
       bumpRoomVer(roomId);
       return okResponse({ toggled: 'removed' });
     }
   }
   sheet.appendRow([roomId, seq, userId, sanitizeCell(emoji), Date.now()]);
+  CacheService.getScriptCache().remove('react:' + roomId);
   bumpRoomVer(roomId);
   return okResponse({ toggled: 'added' });
 }

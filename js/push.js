@@ -15,6 +15,7 @@ let fcmForegroundUnsub = null;
 let onOpenRoomCallback = null;
 let onPushReceivedCallback = null;
 let getPrefsCallback = null;
+let lastPushError = '';
 
 // PWA 설치 프롬프트 상태
 let deferredInstallPrompt = null;
@@ -196,13 +197,32 @@ async function attachFcmAndRegisterToken({ silent = false } = {}) {
     const app = getApps().length ? getApps()[0] : initializeApp(CONFIG.FIREBASE);
     const messaging = getMessaging(app);
 
-    const fcmToken = await getToken(messaging, {
-      vapidKey: CONFIG.VAPID_PUBLIC_KEY,
-      serviceWorkerRegistration: reg,
-    });
+    let fcmToken = '';
+    try {
+      fcmToken = await getToken(messaging, {
+        vapidKey: CONFIG.VAPID_PUBLIC_KEY,
+        serviceWorkerRegistration: reg,
+      });
+    } catch (firstErr) {
+      // 브라우저에 오래된 PushSubscription이 남아 getToken이 실패할 때 기존 구독을 정리하고 1회 재시도
+      try {
+        const existingSub = await reg.pushManager?.getSubscription?.();
+        if (existingSub) {
+          await existingSub.unsubscribe();
+        }
+        fcmToken = await getToken(messaging, {
+          vapidKey: CONFIG.VAPID_PUBLIC_KEY,
+          serviceWorkerRegistration: reg,
+        });
+      } catch (retryErr) {
+        lastPushError = retryErr?.message || firstErr?.message || 'FCM 토큰 발급 실패';
+        throw retryErr || firstErr;
+      }
+    }
 
     if (!fcmToken) {
-      if (!silent) showToast('푸시 토큰을 발급받지 못했습니다. 브라우저 알림 설정을 확인해 주세요.');
+      lastPushError = '푸시 토큰이 비어 있습니다. 브라우저 알림 설정을 확인해 주세요.';
+      if (!silent) showToast(lastPushError);
       return { ok: false, reason: 'empty_token' };
     }
 
@@ -213,14 +233,16 @@ async function attachFcmAndRegisterToken({ silent = false } = {}) {
     });
 
     if (regRes.ok) {
+      lastPushError = '';
       await kvSet('push_meta', {
         tokenTail: fcmToken.slice(-10),
         fcmToken,
         platform: detectPlatform(),
         registeredAt: Date.now(),
       });
-    } else if (!silent) {
-      showToast(regRes.error?.message || '서버에 푸시 토큰 등록 실패');
+    } else {
+      lastPushError = regRes.error?.message || '서버에 푸시 토큰 등록 실패';
+      if (!silent) showToast(lastPushError);
     }
 
     // 포그라운드 수신 리스너 (중복 방지)
@@ -235,13 +257,33 @@ async function attachFcmAndRegisterToken({ silent = false } = {}) {
       const data = payload.data || {};
       const notif = payload.notification || {};
       const prefs = getPrefsCallback ? getPrefsCallback() : null;
+      const roomId = String(data.roomId || '');
+      const title = String(data.title || notif.title || 'Echo');
+      const rawBody = String(data.body || notif.body || '새 메시지가 도착했습니다');
+      const parsedSeq = Number(data.seq || 0);
+      const pushMessage =
+        roomId && (parsedSeq > 0 || data.text || data.clientMsgId)
+          ? {
+              roomId,
+              seq: parsedSeq,
+              messageId: String(data.messageId || ''),
+              clientMsgId: String(data.clientMsgId || ''),
+              senderId: String(data.senderId || ''),
+              senderName: String(data.senderName || title || '상대방'),
+              type: String(data.msgType || 'text'),
+              text: String(data.text || rawBody || ''),
+              createdAt: Number(data.createdAt || Date.now()),
+              reactions: [],
+            }
+          : null;
 
-      // 즉시 실시간 동기화 트리거 → 메시지가 바로 표시됨
+      // 즉시 메시지 주입 + 동기화 트리거 → 메시지가 대기 시간 없이 바로 표시됨
       if (onPushReceivedCallback) {
         onPushReceivedCallback({
-          roomId: data.roomId || '',
-          title: data.title || notif.title || 'Echo',
-          body: data.body || notif.body || '새 메시지가 도착했습니다',
+          roomId,
+          title,
+          body: rawBody,
+          message: pushMessage,
         });
       }
 
@@ -254,10 +296,10 @@ async function attachFcmAndRegisterToken({ silent = false } = {}) {
       }
 
       showInAppBanner({
-        title: data.title || notif.title || 'Echo',
-        body: prefs?.hidePreview ? '새 메시지가 도착했습니다' : data.body || notif.body || '새 메시지가 도착했습니다',
+        title,
+        body: prefs?.hidePreview ? '새 메시지가 도착했습니다' : rawBody,
         onClick: () => {
-          if (data.roomId && onOpenRoomCallback) onOpenRoomCallback(data.roomId);
+          if (roomId && onOpenRoomCallback) onOpenRoomCallback(roomId);
         },
       });
     });
@@ -267,10 +309,11 @@ async function attachFcmAndRegisterToken({ silent = false } = {}) {
     }
     return { ok: Boolean(regRes.ok), token: fcmToken };
   } catch (err) {
+    lastPushError = err?.message || '알 수 없는 오류';
     if (!silent) {
-      showToast('푸시 등록 중 오류: ' + (err?.message || '알 수 없음'));
+      showToast('푸시 등록 중 오류: ' + lastPushError);
     }
-    return { ok: false, reason: err?.message || 'error' };
+    return { ok: false, reason: lastPushError };
   }
 }
 
@@ -371,6 +414,9 @@ export async function getPushDiagnostics() {
     iosNeedsInstall: isIosSafariNotInstalled(),
     tokenRegistered: Boolean(meta?.fcmToken),
     registeredAt: meta?.registeredAt || null,
+    vapidConfigured: Boolean(CONFIG.VAPID_PUBLIC_KEY),
+    firebaseConfigured: Boolean(CONFIG.FIREBASE?.apiKey),
+    lastPushError,
   };
 }
 

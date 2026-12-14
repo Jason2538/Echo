@@ -300,11 +300,18 @@
   align-items: flex-end;
   gap: 7px;
   margin-top: 3px;
-  animation: appleBubblePop 260ms var(--apple-spring) both;
+}
+
+.apple-msg-row.msg-enter {
+  animation: appleBubblePop 200ms var(--apple-spring) both;
+}
+
+.apple-msg-row.is-pending .apple-bubble {
+  opacity: 0.78;
 }
 
 @keyframes appleBubblePop {
-  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 

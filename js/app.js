@@ -26,6 +26,7 @@ import { openExpandedSettingsModal } from './settings-modal.js';
 import {
   registerServiceWorker,
   ensurePushSynced,
+  requestNotificationPermission,
   updateAppBadge,
   setNotificationRoomHandler,
   setPushReceivedHandler,
@@ -112,6 +113,68 @@ let mountedChatApi = null;
 let mountedAppleApi = null;
 let mountedSidebarNodes = null;
 let lastWindowWidth = window.innerWidth;
+let pushBannerDismissed = false;
+
+// 같은 기기 내 여러 탭/창 간 초저지연(<5ms) 메시지 동기화 채널
+const realtimeChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('echo_realtime_v1') : null;
+if (realtimeChannel) {
+  realtimeChannel.onmessage = (ev) => {
+    const msg = ev.data || {};
+    if (msg.type === 'NEW_MESSAGE' && msg.roomId && msg.message && state.me) {
+      injectInstantMessage(msg.roomId, msg.message, { fromPush: false });
+    }
+  };
+}
+
+/** FCM 푸시 또는 동일 기기 탭에서 도착한 메시지를 폴링 대기 없이 즉시 화면에 반영 */
+function injectInstantMessage(roomId, rawMsg, { fromPush = false } = {}) {
+  if (!roomId || !rawMsg) return false;
+  const normalized = normalizeMessages([rawMsg])[0];
+  const { addedOrUpdated, maxSeq } = mergeRoomMessages(roomId, [normalized]);
+
+  const targetRoom = state.rooms.find((r) => r.roomId === roomId);
+  if (targetRoom) {
+    targetRoom.lastMessagePreview =
+      normalized.text ? String(normalized.text).slice(0, 80) : normalized.fileName || '새 메시지';
+    targetRoom.lastMessageAt = normalized.createdAt || Date.now();
+    if (roomId !== activeRoomId && normalized.senderId !== state.me?.userId && addedOrUpdated) {
+      targetRoom.unreadCount = (targetRoom.unreadCount || 0) + 1;
+    }
+  }
+
+  if (addedOrUpdated) {
+    const list = state.messagesByRoom[roomId] || [];
+    kvSet(`msgs_${roomId}`, list.slice(-50));
+  }
+
+  if (roomId === activeRoomId) {
+    if (syncEngine && maxSeq > 0) syncEngine.lastSeq = Math.max(syncEngine.lastSeq, maxSeq);
+    if (maxSeq > 0) scheduleMarkRead(roomId, maxSeq);
+    if (addedOrUpdated && !patchActiveRoomMessages(roomId, false)) {
+      render();
+    }
+  } else if (addedOrUpdated) {
+    patchDiscordSidebarOnly();
+  }
+
+  if (fromPush && syncEngine) {
+    // 메시지는 이미 화면에 즉시 반영됐으므로 가벼운 동기화로 읽음·방 목록만 정합성 맞춤
+    syncEngine.syncNow(false);
+  }
+  return addedOrUpdated;
+}
+
+/** 알림 권한이 이미 허용되어 있으면 자동으로 백그라운드 FCM 토큰 동기화 */
+async function autoSyncPushIfPermitted() {
+  if (typeof Notification === 'undefined') return;
+  if (Notification.permission === 'granted' && !prefs?.notificationsUserDisabled) {
+    if (!prefs?.notifications) {
+      prefs = await savePrefs({ notifications: true });
+      syncPrefsToSw(prefs);
+    }
+    ensurePushSynced({ silent: true });
+  }
+}
 
 /** 모바일/태블릿 가상 키보드 높이 추적 (DOM 재렌더링 없이 CSS 변수만 갱신) */
 function setupVisualViewportSync() {
@@ -469,9 +532,7 @@ function render() {
           syncMigratedProfileIfNeeded(user);
           startRealtimeSync();
           await loadInitialData();
-          if (prefs?.notifications) {
-            ensurePushSynced({ silent: true });
-          }
+          autoSyncPushIfPermitted();
         },
       })
     );
@@ -821,6 +882,37 @@ function renderChannelSidebar(dmRooms, groupRooms) {
     );
   }
 
+  // 원클릭 백그라운드 알림 활성화 배너 (권한 미요청 상태일 때)
+  if (
+    typeof Notification !== 'undefined' &&
+    Notification.permission === 'default' &&
+    !pushBannerDismissed &&
+    !prefs?.notificationsUserDisabled
+  ) {
+    sidebar.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'sidebar-install-btn pressable',
+          style: { background: 'rgba(16, 185, 129, 0.14)', borderColor: 'rgba(16, 185, 129, 0.45)' },
+          onClick: async () => {
+            const res = await requestNotificationPermission();
+            if (res === 'granted') {
+              prefs = await savePrefs({ notifications: true, notificationsUserDisabled: false });
+              syncPrefsToSw(prefs);
+            } else {
+              pushBannerDismissed = true;
+            }
+            patchDiscordSidebarOnly();
+          },
+        },
+        icon('bell', 'icon icon-sm'),
+        '백그라운드 알림 켜기'
+      )
+    );
+  }
+
   // 하단 내 상태 바
   const isAdmin = state.me?.role === 'admin' || String(state.me?.loginId || '').toLowerCase() === 'lsj0503';
   sidebar.appendChild(
@@ -1116,16 +1208,23 @@ async function sendTextMessage(rid, text, replyToSeq) {
 
   // 전체 DOM 재빌드 없이 메시지 영역만 즉시 패치 (키보드 유지!)
   if (!patchActiveRoomMessages(rid, true)) render();
+  try {
+    realtimeChannel?.postMessage({ type: 'NEW_MESSAGE', roomId: rid, message: tempMsg });
+  } catch {}
 
   const res = await callApi('send', { roomId: rid, type: 'text', text, clientMsgId, replyToSeq });
   if (res.ok && res.data?.message) {
-    mergeRoomMessages(rid, [{ ...res.data.message, senderName: state.me.displayName }]);
+    const confirmedMsg = { ...res.data.message, senderName: state.me.displayName };
+    mergeRoomMessages(rid, [confirmedMsg]);
     if (syncEngine && res.data.roomVer) syncEngine.knownRoomVer = res.data.roomVer;
     if (syncEngine && res.data.message.seq) {
       syncEngine.lastSeq = Math.max(syncEngine.lastSeq, res.data.message.seq);
       syncEngine.touch();
     }
     kvSet(`msgs_${rid}`, (state.messagesByRoom[rid] || []).slice(-50));
+    try {
+      realtimeChannel?.postMessage({ type: 'NEW_MESSAGE', roomId: rid, message: confirmedMsg });
+    } catch {}
   } else {
     tempMsg._pending = false;
     tempMsg._failed = true;
@@ -1172,9 +1271,13 @@ async function init() {
 
   setPrefsProvider(() => prefs);
   setNotificationRoomHandler((rid) => selectRoom(rid, true));
-  setPushReceivedHandler(() => {
-    // 푸시 수신 즉시 동기화 실행 → 메시지가 대기 시간 없이 바로 표시됨!
-    syncEngine?.syncNow(true);
+  setPushReceivedHandler((payload) => {
+    // FCM 푸시 페이로드에 메시지가 있으면 폴링 기다리지 않고 0초 만에 화면에 즉시 주입!
+    if (payload?.message && payload.roomId) {
+      injectInstantMessage(payload.roomId, payload.message, { fromPush: true });
+    } else {
+      syncEngine?.syncNow(true);
+    }
   });
 
   await registerServiceWorker();
@@ -1188,10 +1291,8 @@ async function init() {
       syncMigratedProfileIfNeeded(meRes.data.user);
       startRealtimeSync();
       await loadInitialData();
-      // 이미 알림 권한이 허용되어 있다면 백그라운드 푸시 토큰을 조용히 최신화 + 포그라운드 리스너 복구
-      if (prefs.notifications) {
-        ensurePushSynced({ silent: true });
-      }
+      // 이미 알림 권한이 허용되어 있다면(설정에 false로 되어 있더라도) 백그라운드 푸시 토큰 자동 동기화!
+      autoSyncPushIfPermitted();
       return;
     } else {
       await setToken(null);
