@@ -17,11 +17,12 @@ function ensureRoleColumn() {
   return sheet;
 }
 
-/** 관리자 여부 판별 */
+/** 관리자 여부 판별 (마이그레이션 전 lee0503 계정도 관리자 권한 자동 인식) */
 function isAdminUser(userId) {
   var user = getUserById(userId);
   if (!user || user.deleted) return false;
-  return user.role === 'admin' || String(user.loginId || '').toLowerCase() === 'lsj0503';
+  var lid = String(user.loginId || '').toLowerCase();
+  return user.role === 'admin' || lid === 'lsj0503' || lid === 'lee0503';
 }
 
 function requireAdmin(userId) {
@@ -202,4 +203,14 @@ function handleAdminBroadcastPush(userId, p) {
   }
   var sent = dispatchFcmBatch(tokens, { title: title, body: body, roomId: '' });
   return okResponse({ sent: sent, total: tokens.length });
+}
+
+/** 관리자: 앱 UI에서 원클릭으로 lee0503 -> lsj0503 영구 마이그레이션 실행 */
+function handleAdminMigrateAccount(userId) {
+  requireAdmin(userId);
+  var res = migrateAdminAccount();
+  if (!res || !res.ok) {
+    return errResponse('MIGRATE_FAILED', (res && res.message) || '마이그레이션에 실패했습니다.');
+  }
+  return okResponse(res);
 }

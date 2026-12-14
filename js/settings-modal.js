@@ -837,29 +837,255 @@ export function openExpandedSettingsModal({
       );
       bodyWrap.appendChild(adminBody);
 
+      const copyGasFile = async (fileName) => {
+        try {
+          const resp = await fetch(`./gas/${fileName}`, { cache: 'no-store' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const code = await resp.text();
+          await navigator.clipboard.writeText(code);
+          showToast(`${fileName} 코드를 클립보드에 복사했습니다!`);
+        } catch (err) {
+          showToast(`${fileName} 복사 실패: ${err?.message || '권한 확인 필요'}`);
+        }
+      };
+
+      const renderFallbackAdmin = () => {
+        // 기존 배포된 GAS에서 이미 가져온 실시간 데이터(방/친구/멤버/저장공간)로 기본 관리자 화면 즉시 제공
+        const knownMap = new Map();
+        if (state.me?.userId) knownMap.set(state.me.userId, { ...state.me, role: 'admin' });
+        for (const f of state.friends || []) {
+          if (f?.userId && !knownMap.has(f.userId)) knownMap.set(f.userId, f);
+        }
+        for (const r of state.rooms || []) {
+          for (const m of r.members || []) {
+            if (m?.userId && !knownMap.has(m.userId)) knownMap.set(m.userId, m);
+          }
+        }
+        const knownUsers = Array.from(knownMap.values());
+
+        const searchInput = el('input', {
+          className: 'input-pill',
+          placeholder: '가입된 회원 아이디 검색 (예: echo_bob)',
+        });
+        const searchResultBox = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } });
+
+        const doSearchUser = async () => {
+          const q = searchInput.value.trim().toLowerCase();
+          if (!q) return showToast('검색할 아이디를 입력해 주세요.');
+          searchResultBox.innerHTML = '';
+          searchResultBox.appendChild(
+            el('div', { style: { fontSize: '12.5px', color: 'var(--text-secondary)' }, text: '서버에서 회원 조회 중…' })
+          );
+          const r = await callApi('searchUser', { query: q, loginId: q });
+          searchResultBox.innerHTML = '';
+          const found = r.ok ? r.data?.users || (r.data?.user ? [r.data.user] : []) : [];
+          if (!r.ok || found.length === 0) {
+            searchResultBox.appendChild(
+              el('div', {
+                style: { fontSize: '12.5px', color: 'var(--text-secondary)', padding: '4px 2px' },
+                text: r.ok ? `"${q}"와 일치하는 회원이 없습니다.` : r.error?.message || '검색 실패',
+              })
+            );
+            return;
+          }
+          found.forEach((u) => {
+            searchResultBox.appendChild(
+              el(
+                'div',
+                { className: 'list-row', style: { padding: '8px 4px' } },
+                avatarEl({ id: u.userId, name: u.displayName || u.loginId, size: 'sm' }),
+                el(
+                  'div',
+                  { className: 'list-row-main' },
+                  el('div', { className: 'list-row-title', text: u.displayName || '(이름 없음)' }),
+                  el('div', { className: 'list-row-sub', text: `@${u.loginId}` })
+                ),
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-secondary',
+                  style: { minHeight: '30px', padding: '0 10px', fontSize: '12px' },
+                  text: '친구 추가',
+                  onClick: async () => {
+                    const ar = await callApi('addFriend', { loginId: u.loginId });
+                    if (ar.ok) showToast(`${u.displayName}님을 친구로 추가했습니다.`);
+                    else showToast(ar.error?.message || '추가 실패');
+                  },
+                })
+              )
+            );
+          });
+        };
+
+        adminBody.append(
+          el(
+            'div',
+            { className: 'list-section', style: { marginBottom: '0' } },
+            el('div', { className: 'list-section-title', text: '실시간 운영 현황 (기본 관리자 모드)' }),
+            el(
+              'div',
+              { className: 'admin-stat-grid' },
+              el('div', { className: 'admin-stat-card' }, el('div', { className: 'admin-stat-label', text: '확인된 회원' }), el('div', { className: 'admin-stat-value', text: `${knownUsers.length}명` })),
+              el('div', { className: 'admin-stat-card' }, el('div', { className: 'admin-stat-label', text: '참여 채팅방' }), el('div', { className: 'admin-stat-value', text: `${(state.rooms || []).length}개` })),
+              el('div', { className: 'admin-stat-card' }, el('div', { className: 'admin-stat-label', text: '연결된 친구' }), el('div', { className: 'admin-stat-value', text: `${(state.friends || []).length}명` })),
+              el('div', { className: 'admin-stat-card' }, el('div', { className: 'admin-stat-label', text: 'Drive 사용량' }), el('div', { className: 'admin-stat-value', text: formatBytes(state.storage?.usedBytes || 0) }))
+            )
+          ),
+          el(
+            'div',
+            { className: 'list-section', style: { marginBottom: '0' } },
+            el('div', { className: 'list-section-title', text: '서버 회원 검색' }),
+            el(
+              'div',
+              { className: 'list-card', style: { padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '8px' } },
+              el(
+                'div',
+                { style: { display: 'flex', gap: '8px' } },
+                searchInput,
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-primary',
+                  style: { minHeight: '40px', padding: '0 14px', flexShrink: '0' },
+                  text: '검색',
+                  onClick: doSearchUser,
+                })
+              ),
+              searchResultBox
+            )
+          ),
+          el(
+            'div',
+            { className: 'list-section', style: { marginBottom: '0' } },
+            el('div', { className: 'list-section-title', text: `확인된 계정 (${knownUsers.length}명)` }),
+            el(
+              'div',
+              { className: 'list-card' },
+              knownUsers.map((u) =>
+                el(
+                  'div',
+                  { className: 'list-row' },
+                  avatarEl({ id: u.userId, name: u.displayName || u.loginId, size: 'sm' }),
+                  el(
+                    'div',
+                    { className: 'list-row-main' },
+                    el(
+                      'div',
+                      { className: 'list-row-title' },
+                      u.displayName || '(이름 없음)',
+                      isAdminAccount(u) ? el('span', { className: 'admin-badge', text: '관리자' }) : null
+                    ),
+                    el('div', { className: 'list-row-sub', text: u.loginId ? `@${u.loginId}` : u.userId })
+                  )
+                )
+              )
+            )
+          ),
+          el(
+            'div',
+            { className: 'list-section', style: { marginBottom: '0' } },
+            el('div', { className: 'list-section-title', text: `참여 중인 대화방 (${(state.rooms || []).length}개)` }),
+            el(
+              'div',
+              { className: 'list-card' },
+              (state.rooms || []).length === 0
+                ? el('div', { style: { padding: '12px 14px', fontSize: '13px', color: 'var(--text-secondary)' }, text: '참여 중인 대화방이 없습니다.' })
+                : (state.rooms || []).map((r) =>
+                    el(
+                      'div',
+                      { className: 'list-row' },
+                      el(
+                        'div',
+                        { className: 'list-row-main' },
+                        el('div', { className: 'list-row-title', text: r.title || '(이름 없는 방)' }),
+                        el('div', {
+                          className: 'list-row-sub',
+                          text: `${r.type === 'group' ? '그룹 채팅' : '1:1 DM'} · 멤버 ${(r.members || []).length}명`,
+                        })
+                      ),
+                      r.type === 'group'
+                        ? el('button', {
+                            type: 'button',
+                            className: 'btn btn-secondary',
+                            style: { minHeight: '30px', padding: '0 10px', fontSize: '12px' },
+                            text: '이름 변경',
+                            onClick: () => {
+                              let closeRename;
+                              const nameInput = el('input', { className: 'input-pill', value: r.title || '', placeholder: '새 그룹방 이름' });
+                              const form = el(
+                                'form',
+                                {
+                                  className: 'field-group',
+                                  onSubmit: async (e) => {
+                                    e.preventDefault();
+                                    const nextTitle = nameInput.value.trim();
+                                    if (!nextTitle) return showToast('방 이름을 입력해 주세요.');
+                                    const res = await callApi('renameRoom', { roomId: r.roomId, title: nextTitle });
+                                    if (!res.ok) return showToast(res.error?.message || '변경 실패');
+                                    r.title = nextTitle;
+                                    if (onProfileUpdated) onProfileUpdated();
+                                    showToast('방 이름을 변경했습니다.');
+                                    closeRename();
+                                    loadAdmin();
+                                  },
+                                },
+                                nameInput,
+                                el('button', { type: 'submit', className: 'btn btn-primary btn-block', text: '저장' })
+                              );
+                              closeRename = openSheet({ title: '그룹방 이름 변경', content: form });
+                            },
+                          })
+                        : null
+                    )
+                  )
+            )
+          ),
+          el(
+            'div',
+            { className: 'list-section', style: { marginBottom: '0' } },
+            el('div', { className: 'list-section-title', text: '고급 서버 관리 기능 활성화 (선택 · 1분 설정)' }),
+            el(
+              'div',
+              { className: 'list-card', style: { padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' } },
+              el('div', {
+                style: { fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: '1.55' },
+                text: '전체 회원 편집·초대 코드 변경·전체 공지 푸시 기능을 쓰려면 Google Apps Script 편집기에 아래 4개 파일을 붙여넣고 [배포 → 배포 관리 → 새 버전]으로 저장해 주세요.',
+              }),
+              el(
+                'div',
+                { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '8px' } },
+                ['Admin.gs', 'Main.gs', 'Auth.gs', 'Setup.gs'].map((fname) =>
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-secondary',
+                    style: { minHeight: '34px', fontSize: '12.5px' },
+                    text: `${fname} 코드 복사`,
+                    onClick: () => copyGasFile(fname),
+                  })
+                )
+              ),
+              el('button', {
+                type: 'button',
+                className: 'btn btn-primary btn-block',
+                style: { minHeight: '36px', fontSize: '13px' },
+                text: 'Apps Script 업데이트 완료 · 다시 연결 확인',
+                onClick: () => loadAdmin(),
+              })
+            )
+          )
+        );
+      };
+
       const loadAdmin = async () => {
         const res = await callApi('adminOverview');
         adminBody.innerHTML = '';
         if (!res.ok) {
-          adminBody.append(
-            el(
-              'div',
-              { className: 'list-card', style: { padding: '14px', display: 'flex', flexDirection: 'column', gap: '8px' } },
-              el('div', { style: { fontWeight: '700', color: 'var(--warning)' }, text: 'Apps Script 백엔드 업데이트 필요' }),
-              el('div', {
-                style: { fontSize: '13px', color: 'var(--text-secondary)', lineHeight: '1.5' },
-                text: `오류: ${res.error?.message || 'adminOverview 액션이 아직 배포되지 않았습니다.'}`,
-              }),
-              el('div', {
-                style: { fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: '1.5' },
-                text: 'Google Apps Script 편집기에 프로젝트의 gas/Admin.gs, gas/Auth.gs, gas/Main.gs, gas/Setup.gs를 반영하고 migrateAdminAccount() 함수를 1회 실행한 뒤 새 버전으로 재배포해 주세요.',
-              })
-            )
-          );
+          renderFallbackAdmin();
           return;
         }
 
         const { stats, inviteCode, users } = res.data;
+        const needsSheetMigration = users.some(
+          (u) => String(u.loginId || '').toLowerCase() === 'lee0503' || u.displayName === '이서준'
+        );
         const inviteInput = el('input', {
           className: 'input-pill',
           value: inviteCode || '',
@@ -868,6 +1094,29 @@ export function openExpandedSettingsModal({
 
         const noticeTitle = el('input', { className: 'input-pill', placeholder: '공지 제목 (예: Echo 점검 안내)' });
         const noticeBody = el('input', { className: 'input-pill', placeholder: '전체 기기에 보낼 공지 내용' });
+
+        if (needsSheetMigration) {
+          adminBody.appendChild(
+            el(
+              'div',
+              { className: 'list-card', style: { padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '8px', borderColor: 'var(--accent)' } },
+              el('div', { style: { fontWeight: '700', fontSize: '13.5px', color: 'var(--text-strong)' }, text: '시트 계정 마이그레이션 대기 중 (lee0503 → lsj0503)' }),
+              el('div', { style: { fontSize: '12.5px', color: 'var(--text-secondary)' }, text: '아래 버튼을 누르면 기존 대화·친구를 유지한 채 Google 시트의 계정이 lsj0503 / ㅇㅅㅈ / admin으로 영구 전환됩니다.' }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn-primary btn-block',
+                style: { minHeight: '36px', fontSize: '13px' },
+                text: '지금 lee0503 → lsj0503 영구 마이그레이션 실행',
+                onClick: async () => {
+                  const mr = await callApi('adminMigrateAccount');
+                  if (!mr.ok) return showToast(mr.error?.message || '마이그레이션 실패');
+                  showToast('lsj0503 (ㅇㅅㅈ) 관리자 계정으로 영구 마이그레이션 완료!');
+                  loadAdmin();
+                },
+              })
+            )
+          );
+        }
 
         adminBody.append(
           el(

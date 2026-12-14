@@ -102,6 +102,7 @@ function doPost(e) {
       case 'adminUpdateUser': return handleAdminUpdateUser(userId, req);
       case 'adminSetInviteCode': return handleAdminSetInviteCode(userId, req);
       case 'adminBroadcastPush': return handleAdminBroadcastPush(userId, req);
+      case 'adminMigrateAccount': return handleAdminMigrateAccount(userId);
 
       default:
         return errResponse('UNKNOWN_ACTION', '알 수 없는 action입니다: ' + action);
