@@ -5,7 +5,7 @@
  * - iOS/iPadOS Safari PWA 홈 화면 설치 감지 + 인앱 설치 버튼 지원
  */
 import { CONFIG } from '../config.js';
-import { callApi } from './api.js';
+import { callApi, getActiveGasUrl, getToken } from './api.js';
 import { kvGet, kvSet } from './store.js';
 import { showToast, showInAppBanner, playChime, vibrateDevice, isQuietHoursNow } from './ui/dom.js';
 
@@ -469,6 +469,37 @@ export async function sendDelayedLocalTest(delayMs = 5000) {
     title: 'Echo 백그라운드 알림 테스트',
     body: delayMs > 0 ? '화면이 꺼져 있어도 알림이 정상적으로 도착했습니다!' : '즉시 알림 테스트 성공!',
   });
+  return true;
+}
+
+/**
+ * 서비스워커가 delayMs 뒤 기존 GAS 서버에 실제 FCM 푸시 발송을 요청
+ * (앱을 1초 만에 완전히 닫아도, Apps Script를 수정하지 않아도 실제 서버 FCM 알림 도착 검증 가능)
+ */
+export async function sendDelayedServerTestPush(delayMs = 5000) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') {
+    showToast('먼저 백그라운드 푸시 알림 권한을 허용해 주세요.');
+    return false;
+  }
+  const gasUrl = getActiveGasUrl();
+  const token = await getToken();
+  if (!gasUrl || !token) {
+    showToast('로그인 세션을 확인해 주세요.');
+    return false;
+  }
+  const reg = swReg || (await registerServiceWorker());
+  if (reg?.active) {
+    reg.active.postMessage({
+      type: 'DELAYED_SERVER_TEST_PUSH',
+      delayMs,
+      gasUrl,
+      token,
+    });
+    return true;
+  }
+  setTimeout(() => {
+    callApi('testPush', {}, { retries: 0, keepalive: true }).catch(() => {});
+  }, delayMs);
   return true;
 }
 

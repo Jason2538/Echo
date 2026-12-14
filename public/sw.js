@@ -6,7 +6,7 @@
  * - Stale-While-Revalidate + 푸시 인박스로 알림 클릭 시 0초에 가까운 즉시 화면 복원
  */
 
-const CACHE_VERSION = 'echo-shell-v10';
+const CACHE_VERSION = 'echo-shell-v13';
 const PUSH_INBOX_CACHE = 'echo-push-inbox-v1';
 const PUSH_INBOX_KEY = './__echo_push_inbox__.json';
 const RESUB_FLAG_KEY = './__echo_resub_needed__.json';
@@ -272,6 +272,22 @@ self.addEventListener('message', (event) => {
         })
       )
     );
+  } else if (msg.type === 'DELAYED_SERVER_TEST_PUSH') {
+    const delayMs = Math.max(0, Math.min(15000, Number(msg.delayMs || 5000)));
+    const gasUrl = String(msg.gasUrl || '');
+    const token = String(msg.token || '');
+    if (gasUrl && token) {
+      event.waitUntil(
+        new Promise((resolve) => setTimeout(resolve, delayMs)).then(() =>
+          fetch(gasUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'testPush', token }),
+            redirect: 'follow',
+          }).catch(() => {})
+        )
+      );
+    }
   }
 });
 

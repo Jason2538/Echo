@@ -53,6 +53,10 @@ import {
   publishRealtimeTyping,
   publishRealtimeRead,
   publishRealtimeRoomEvent,
+  syncUserDirectoryProfile,
+  syncKnownUsersToDirectory,
+  subscribeAdminBroadcast,
+  subscribeMyAdminAccountState,
 } from './realtime-fb.js';
 
 /** 관리자 계정(lee0503 → lsj0503 / 이서준 → ㅇㅅㅈ / admin) 클라이언트 정규화 */
@@ -200,9 +204,82 @@ function getRoomRecipientIds(roomId) {
   return room.members.map((m) => m.userId).filter((uid) => uid && uid !== state.me?.userId);
 }
 
-/** Firebase 실시간 인박스 구독 연결 (다른 방 새 메시지 ~50ms 즉시 반영) */
+/** Firestore 관리자 디렉토리에 내 계정 + 알고 있는 친구/방 멤버 비차단 동기화 */
+function syncAdminDirectoryNow() {
+  if (!state.me?.userId || !isRealtimeConnected()) return;
+  const pushOn =
+    typeof Notification !== 'undefined' &&
+    Notification.permission === 'granted' &&
+    prefs?.notifications !== false;
+  syncUserDirectoryProfile(state.me, {
+    pushRegistered: pushOn,
+    roomsCount: (state.rooms || []).length,
+  });
+  const known = [];
+  for (const f of state.friends || []) if (f?.userId) known.push(f);
+  for (const r of state.rooms || []) {
+    for (const m of r.members || []) if (m?.userId && m.userId !== state.me.userId) known.push(m);
+  }
+  if (known.length > 0) syncKnownUsersToDirectory(known);
+}
+
+/** Firebase 실시간 인박스 + 공지 + 계정 권한 구독 연결 (다른 방 새 메시지 ~50ms 즉시 반영) */
 function attachRealtimeInbox() {
   if (!state.me?.userId || !isRealtimeConnected()) return;
+  syncAdminDirectoryNow();
+
+  subscribeAdminBroadcast(state.me.userId, (bc) => {
+    const title = bc?.title || 'Echo 공지사항';
+    const body = bc?.body || '';
+    if (!body) return;
+    if (prefs?.sound !== false) playChime(prefs?.soundStyle || 'chime');
+    if (prefs?.vibration !== false) vibrateDevice([120, 60, 120]);
+    showInAppBanner({ title, body });
+    try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && navigator.serviceWorker?.controller) {
+        navigator.serviceWorker.controller.postMessage({
+          type: 'LOCAL_TEST_NOTIFICATION',
+          delayMs: 0,
+          title,
+          body,
+        });
+      }
+    } catch {}
+  });
+
+  subscribeMyAdminAccountState(state.me.userId, async (u) => {
+    if (!state.me || String(u.userId) !== String(state.me.userId)) return;
+    if (u.deleted) {
+      showToast('관리자에 의해 계정이 정지되었습니다.');
+      stopRealtimeEngine();
+      if (syncEngine) syncEngine.stop();
+      await setToken(null);
+      state.me = null;
+      activeRoomId = null;
+      render();
+      return;
+    }
+    if (u.editedByAdmin) {
+      let changed = false;
+      if (u.displayName && u.displayName !== state.me.displayName) {
+        state.me.displayName = u.displayName;
+        changed = true;
+      }
+      if (u.loginId && u.loginId !== state.me.loginId) {
+        state.me.loginId = u.loginId;
+        changed = true;
+      }
+      if (u.role && u.role !== state.me.role) {
+        state.me.role = u.role;
+        changed = true;
+      }
+      if (changed) {
+        saveAppSnapshot();
+        render();
+      }
+    }
+  });
+
   subscribeRealtimeInbox(state.me.userId, (evt) => {
     if (!evt?.roomId || evt.senderId === state.me?.userId) return;
     const hasRoom = state.rooms.some((r) => r.roomId === evt.roomId);
@@ -577,6 +654,7 @@ async function loadInitialData({ background = false } = {}) {
   }
 
   saveAppSnapshot();
+  syncAdminDirectoryNow();
 
   // URL 해시에 #room/<id>가 있으면 알림 탭 진입 처리
   const hashMatch = window.location.hash.match(/^#room\/(.+)$/);

@@ -22,6 +22,9 @@ function doPost(e) {
     if (action === 'ping') {
       return okResponse({
         status: 'ok',
+        version: '2.0',
+        adminSupported: true,
+        pushDelaySupported: true,
         serverTime: Date.now(),
         configured: Boolean(getProp('SPREADSHEET_ID')),
         pushConfigured: Boolean(getProp('FCM_SA_JSON')),
@@ -108,6 +111,9 @@ function doPost(e) {
         return errResponse('UNKNOWN_ACTION', '알 수 없는 action입니다: ' + action);
     }
   } catch (err) {
+    if (err && err.message === 'ADMIN_REQUIRED') {
+      return errResponse('ADMIN_REQUIRED', '관리자 권한이 필요합니다.');
+    }
     return errResponse('SERVER_ERROR', err && err.message ? err.message : String(err));
   }
 }
@@ -116,6 +122,9 @@ function doPost(e) {
 function doGet() {
   return okResponse({
     app: 'Echo Messenger API',
+    version: '2.0',
+    adminSupported: true,
+    pushDelaySupported: true,
     status: 'online',
     serverTime: Date.now(),
   });

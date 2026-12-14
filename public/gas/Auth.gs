@@ -46,7 +46,8 @@ function getUserById(userId) {
   var sheet = getSheet('Users');
   var rowIdx = findRowByColumn(sheet, 1, userId);
   if (rowIdx < 2) return null;
-  var colCount = Math.max(sheet.getLastColumn(), 11);
+  var maxCols = typeof sheet.getMaxColumns === 'function' ? sheet.getMaxColumns() : 26;
+  var colCount = Math.min(maxCols, Math.max(sheet.getLastColumn(), 11));
   var r = sheet.getRange(rowIdx, 1, 1, colCount).getValues()[0];
   var loginId = String(r[1]);
   var lidLow = loginId.toLowerCase();
@@ -148,7 +149,8 @@ function handleLogin(p) {
     return errResponse('INVALID_CREDENTIALS', '아이디 또는 비밀번호가 올바르지 않습니다.');
   }
 
-  var colCount = Math.max(sheet.getLastColumn(), 11);
+  var maxCols = typeof sheet.getMaxColumns === 'function' ? sheet.getMaxColumns() : 26;
+  var colCount = Math.min(maxCols, Math.max(sheet.getLastColumn(), 11));
   var row = sheet.getRange(rowIdx, 1, 1, colCount).getValues()[0];
   if (row[9]) {
     return errResponse('ACCOUNT_DELETED', '탈퇴한 계정입니다.');

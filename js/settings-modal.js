@@ -11,6 +11,7 @@ import {
   disablePushNotifications,
   ensurePushSynced,
   sendDelayedLocalTest,
+  sendDelayedServerTestPush,
   getPushDiagnostics,
   syncPrefsToSw,
   canInstallPwa,
@@ -22,6 +23,13 @@ import {
   getRealtimeStatus,
   initRealtimeEngine,
   FIRESTORE_RULES_SNIPPET,
+  listAdminUsersFromRealtime,
+  adminUpdateUserRealtime,
+  getAdminConfigRealtime,
+  setAdminInviteCodeRealtime,
+  sendAdminBroadcastRealtime,
+  syncUserDirectoryProfile,
+  syncKnownUsersToDirectory,
 } from './realtime-fb.js';
 
 const ACCENT_PRESETS = [
@@ -618,15 +626,13 @@ export function openExpandedSettingsModal({
           el(
             'div',
             { style: { display: 'flex', gap: '8px' } },
-            !rt.connected
-              ? el('button', {
-                  type: 'button',
-                  className: 'btn btn-primary',
-                  style: { flex: '1', minHeight: '36px', fontSize: '12.5px' },
-                  text: 'Firestore 보안 규칙 복사',
-                  onClick: copyRulesSafe,
-                })
-              : null,
+            el('button', {
+              type: 'button',
+              className: rt.connected ? 'btn btn-secondary' : 'btn btn-primary',
+              style: { flex: '1', minHeight: '36px', fontSize: '12.5px' },
+              text: 'Firestore 보안 규칙 복사',
+              onClick: copyRulesSafe,
+            }),
             el('button', {
               type: 'button',
               className: 'btn btn-secondary',
@@ -787,11 +793,9 @@ export function openExpandedSettingsModal({
                 type: 'button',
                 className: 'list-row pressable',
                 onClick: async () => {
-                  showToast('5초 뒤 서버 FCM 알림이 발송됩니다! 지금 Echo 앱을 완전히 닫아 보세요.', 4500);
-                  const r = await callApi('testPush', { delaySec: 5 }, { retries: 0, keepalive: true, timeoutMs: 25000 });
-                  if (document.visibilityState === 'visible') {
-                    if (r.ok) showToast(`종료 상태 FCM 푸시 발송 완료 (${r.data?.sent ?? 1}대)`);
-                    else showToast(r.error?.message || '테스트 푸시 실패');
+                  const ok = await sendDelayedServerTestPush(5000);
+                  if (ok) {
+                    showToast('5초 뒤 서버 FCM 알림이 발송됩니다! 지금 Echo 앱을 완전히 닫아 보세요.', 4500);
                   }
                 },
               },
@@ -888,7 +892,8 @@ export function openExpandedSettingsModal({
                   const res = await pingServer(gasInput.value.trim() || getActiveGasUrl());
                   if (res.ok) {
                     const pushLabel = res.data?.pushConfigured ? 'FCM 설정됨' : 'FCM 미설정';
-                    pingResultEl.textContent = `✅ 정상 연결 (${res.latencyMs}ms · ${pushLabel})`;
+                    const verLabel = res.data?.adminSupported ? `v${res.data?.version || '2.0'} 최신` : '구버전';
+                    pingResultEl.textContent = `✅ 정상 연결 (${res.latencyMs}ms · ${verLabel} · ${pushLabel})`;
                   } else {
                     pingResultEl.textContent = `❌ 연결 실패 (${res.error || '오류'})`;
                   }
@@ -996,14 +1001,34 @@ export function openExpandedSettingsModal({
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const code = await resp.text();
           const copied = await copyTextSafe(code);
-          if (!copied) throw new Error('클립보드 복사 권한 필요');
+          if (!copied) throw new Error('클립보드 복사 권한 필요 (파일 다운로드를 이용해 주세요)');
           showToast(`${label || fileName} 코드를 복사했습니다! (${Math.round(code.length / 1024)}KB)`);
         } catch (err) {
           showToast(`${fileName} 복사 실패: ${err?.message || '권한 확인 필요'}`);
         }
       };
 
-      const renderFallbackAdmin = (pingRes) => {
+      const downloadGasFile = async (fileName) => {
+        try {
+          const resp = await fetch(`./gas/${fileName}`, { cache: 'no-store' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const code = await resp.text();
+          const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+          const blobUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = fileName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+          showToast(`${fileName} 파일을 다운로드했습니다!`);
+        } catch (err) {
+          showToast(`${fileName} 다운로드 실패: ${err?.message || '오류'}`);
+        }
+      };
+
+      const renderFallbackAdmin = (pingRes, adminErr) => {
         // 기존 배포된 GAS에서 이미 가져온 실시간 데이터(방/친구/멤버/저장공간)로 기본 관리자 화면 즉시 제공
         const knownMap = new Map();
         if (state.me?.userId) knownMap.set(state.me.userId, { ...state.me, role: 'admin' });
@@ -1100,11 +1125,69 @@ export function openExpandedSettingsModal({
           )
         );
 
+        const newUrlInput = el('input', {
+          className: 'input-pill',
+          value: prefs.customGasUrl || '',
+          placeholder: 'https://script.google.com/macros/s/.../exec',
+        });
+
+        const newUrlDetails = el(
+          'details',
+          { style: { fontSize: '12.5px', color: 'var(--text-secondary)' } },
+          el('summary', {
+            style: { cursor: 'pointer', fontWeight: '600', padding: '4px 0' },
+            text: '[새 배포]를 눌러 URL이 바뀌었다면 여기 붙여넣기',
+          }),
+          el(
+            'div',
+            { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' } },
+            newUrlInput,
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-block',
+              style: { minHeight: '34px', fontSize: '12.5px' },
+              text: '새 배포 URL 적용 후 연결 확인',
+              onClick: async () => {
+                const nextUrl = newUrlInput.value.trim();
+                if (nextUrl && !/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec/.test(nextUrl)) {
+                  return showToast('올바른 Apps Script 웹앱 URL(/exec)을 입력해 주세요.');
+                }
+                const pr = await pingServer(nextUrl || CONFIG.GAS_URL);
+                if (!pr.ok) {
+                  return showToast(`연결 실패: ${pr.error || '웹앱 액세스 권한을 "모든 사용자"로 설정해 주세요.'}`);
+                }
+                setCustomGasUrl(nextUrl);
+                await updatePref({ customGasUrl: nextUrl });
+                showToast(
+                  pr.data?.adminSupported
+                    ? `최신 Apps Script v${pr.data.version || '2.0'} 연결 성공!`
+                    : '연결되었지만 아직 구버전 스크립트입니다.'
+                );
+                loadAdmin({ fromRetry: true });
+              },
+            })
+          )
+        );
+
+        const retryBtn = el('button', {
+          type: 'button',
+          className: 'btn btn-secondary',
+          style: { flex: '1', minHeight: '36px', fontSize: '12.5px', fontWeight: '600' },
+          text: '적용 완료 · 다시 연결 확인',
+          onClick: async () => {
+            retryBtn.disabled = true;
+            retryBtn.textContent = '연결 확인 중…';
+            await loadAdmin({ fromRetry: true });
+          },
+        });
+
+        const isUnknownAdmin = String(adminErr?.code || '') === 'UNKNOWN_ACTION';
+
         adminBody.append(
           el(
             'div',
             { className: 'list-section', style: { marginBottom: '0' } },
-            el('div', { className: 'list-section-title', text: '속도 · 푸시 · 전체 관리자 기능 1회 업그레이드 (권장)' }),
+            el('div', { className: 'list-section-title', text: 'Apps Script 통합 코드 업그레이드 (관리자 · 푸시 · 속도)' }),
             el(
               'div',
               { className: 'list-card', style: { padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px', borderColor: 'var(--accent)' } },
@@ -1117,30 +1200,48 @@ export function openExpandedSettingsModal({
                 pingRes?.data?.pushConfigured
                   ? el('span', { className: 'status-chip ok', text: '서버 FCM: 설정됨' })
                   : el('span', { className: 'status-chip warn', text: '서버 FCM: 확인 필요' }),
-                el('span', { className: 'status-chip warn', text: '구버전 Apps Script 실행 중' })
+                el('span', {
+                  className: 'status-chip warn',
+                  text: isUnknownAdmin ? '구버전 Apps Script 실행 중' : adminErr?.message || '스크립트 확인 필요',
+                })
               ),
-              el('div', {
-                style: { fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: '1.55' },
-                text: '현재 Google Apps Script가 구버전이어서 메시지 지연·백그라운드 푸시 차단·고급 관리자 API 미지원 상태입니다. 아래 통합 코드 1개를 복사해 Apps Script에 붙여넣고 [배포 → 배포 관리 → 새 버전]으로 저장하면 3가지가 한 번에 해결됩니다.',
-              }),
-              el('button', {
-                type: 'button',
-                className: 'btn btn-primary btn-block',
-                style: { minHeight: '40px', fontSize: '13.5px', fontWeight: '700' },
-                text: '통합 서버 코드 1번에 복사 (ALL_IN_ONE_Code.gs)',
-                onClick: () => copyGasFile('ALL_IN_ONE_Code.gs', '통합 Code.gs'),
-              }),
               el(
                 'div',
-                { style: { display: 'flex', gap: '8px' } },
+                {
+                  style: {
+                    fontSize: '12.5px',
+                    color: 'var(--text-secondary)',
+                    lineHeight: '1.6',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px',
+                  },
+                },
+                el('div', { text: '1. Apps Script 왼쪽 파일 목록에서 기존 .gs 파일들을 모두 삭제하고 Code.gs 1개만 남기세요. (예전 Main.gs가 남아 있으면 오류가 계속 납니다)' }),
+                el('div', { text: '2. 아래 [복사] 또는 [파일 다운로드]로 ALL_IN_ONE_Code.gs 전체를 Code.gs에 붙여넣고 저장하세요.' }),
+                el('div', { text: '3. 상단 함수 선택에서 migrateAdminAccount 선택 후 [실행]을 1회 누르세요.' }),
+                el('div', { text: '4. 오른쪽 위 [배포 → 배포 관리 → 연필(수정) → 새 버전 → 배포]를 누른 뒤 아래 확인 버튼을 누르세요.' })
+              ),
+              el(
+                'div',
+                { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-primary',
+                  style: { flex: '1.4', minWidth: '170px', minHeight: '40px', fontSize: '13px', fontWeight: '700' },
+                  text: 'ALL_IN_ONE_Code.gs 복사',
+                  onClick: () => copyGasFile('ALL_IN_ONE_Code.gs', '통합 Code.gs'),
+                }),
                 el('button', {
                   type: 'button',
                   className: 'btn btn-secondary',
-                  style: { flex: '1', minHeight: '34px', fontSize: '12.5px' },
-                  text: '적용 완료 · 다시 연결 확인',
-                  onClick: () => loadAdmin(),
+                  style: { flex: '1', minWidth: '120px', minHeight: '40px', fontSize: '13px', fontWeight: '600' },
+                  text: '파일 다운로드',
+                  onClick: () => downloadGasFile('ALL_IN_ONE_Code.gs'),
                 })
               ),
+              el('div', { style: { display: 'flex', gap: '8px' } }, retryBtn),
+              newUrlDetails,
               individualDetails
             )
           ),
@@ -1271,18 +1372,81 @@ export function openExpandedSettingsModal({
         );
       };
 
-      const loadAdmin = async () => {
-        const [res, pingRes] = await Promise.all([callApi('adminOverview', {}, { retries: 0 }), pingServer()]);
+      const loadAdmin = async ({ fromRetry = false } = {}) => {
+        const [res, pingRes, rtReady] = await Promise.all([
+          callApi('adminOverview', {}, { retries: 0 }),
+          pingServer(),
+          initRealtimeEngine(),
+        ]);
+
+        const isGasAdmin = Boolean(res.ok);
+        const isFirebaseAdmin = !isGasAdmin && Boolean(rtReady);
+
         adminBody.innerHTML = '';
-        if (!res.ok) {
-          renderFallbackAdmin(pingRes);
+
+        if (!isGasAdmin && !isFirebaseAdmin) {
+          if (fromRetry) {
+            showToast(res.error?.message || '관리자 엔진 연결을 확인해 주세요.');
+          }
+          renderFallbackAdmin(pingRes, res.error || null);
           return;
         }
 
-        const { stats, inviteCode, users } = res.data;
-        const needsSheetMigration = users.some(
-          (u) => String(u.loginId || '').toLowerCase() === 'lee0503' || u.displayName === '이서준'
-        );
+        let stats;
+        let inviteCode = '';
+        let users = [];
+
+        if (isGasAdmin) {
+          ({ stats, inviteCode, users } = res.data);
+          if (fromRetry) {
+            showToast('최신 Apps Script 연결 완료! 전체 관리자 기능이 활성화되었습니다.');
+          }
+        } else {
+          // Firebase 실시간 관리자 엔진 (Apps Script 수정 없이 100% 즉시 작동)
+          const pushOn =
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted' &&
+            prefs?.notifications !== false;
+          await syncUserDirectoryProfile(state.me, {
+            pushRegistered: pushOn,
+            roomsCount: (state.rooms || []).length,
+          });
+          const knownSeed = [];
+          for (const f of state.friends || []) if (f?.userId) knownSeed.push(f);
+          for (const r of state.rooms || []) {
+            for (const m of r.members || []) if (m?.userId && m.userId !== state.me?.userId) knownSeed.push(m);
+          }
+          if (knownSeed.length > 0) await syncKnownUsersToDirectory(knownSeed);
+
+          const [fbUsers, fbConfig] = await Promise.all([
+            listAdminUsersFromRealtime(),
+            getAdminConfigRealtime(),
+          ]);
+
+          users = fbUsers;
+          inviteCode = fbConfig.inviteCode || '';
+          const activeUsers = users.filter((u) => !u.deleted).length;
+          const pushDevices = users.filter((u) => u.pushRegistered).length;
+          const totalMessagesApprox = Object.values(state.messagesByRoom || {}).reduce(
+            (acc, list) => acc + (Array.isArray(list) ? list.length : 0),
+            0
+          );
+          stats = {
+            totalUsers: users.length,
+            activeUsers,
+            roomsCount: (state.rooms || []).length,
+            messagesCount: totalMessagesApprox,
+            pushDevicesCount: Math.max(pushDevices, pushOn ? 1 : 0),
+          };
+          if (fromRetry) {
+            showToast('Firebase 실시간 관리자 엔진으로 연결되었습니다!');
+          }
+        }
+
+        const needsSheetMigration =
+          isGasAdmin &&
+          users.some((u) => String(u.loginId || '').toLowerCase() === 'lee0503' || u.displayName === '이서준');
+
         const inviteInput = el('input', {
           className: 'input-pill',
           value: inviteCode || '',
@@ -1291,6 +1455,78 @@ export function openExpandedSettingsModal({
 
         const noticeTitle = el('input', { className: 'input-pill', placeholder: '공지 제목 (예: Echo 점검 안내)' });
         const noticeBody = el('input', { className: 'input-pill', placeholder: '전체 기기에 보낼 공지 내용' });
+
+        // 회원 검색 & 디렉토리 즉시 추가 (Firebase 모드에서 서버 전체 회원 조회 지원)
+        const adminSearchInput = el('input', {
+          className: 'input-pill',
+          placeholder: '가입된 회원 아이디 검색 후 바로 관리',
+        });
+        const adminSearchBox = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } });
+        const runAdminUserSearch = async (e) => {
+          if (e) e.preventDefault();
+          const q = adminSearchInput.value.trim().toLowerCase();
+          if (!q) return showToast('검색할 아이디를 입력해 주세요.');
+          adminSearchBox.innerHTML = '';
+          adminSearchBox.appendChild(
+            el('div', { style: { fontSize: '12.5px', color: 'var(--text-secondary)' }, text: '회원 조회 중…' })
+          );
+          const sr = await callApi('searchUser', { query: q, loginId: q });
+          adminSearchBox.innerHTML = '';
+          const found = sr.ok ? sr.data?.users || (sr.data?.user ? [sr.data.user] : []) : [];
+          if (!sr.ok || found.length === 0) {
+            adminSearchBox.appendChild(
+              el('div', {
+                style: { fontSize: '12.5px', color: 'var(--text-secondary)', padding: '4px 2px' },
+                text: sr.ok ? `"${q}"와 일치하는 회원이 없습니다.` : sr.error?.message || '검색 실패',
+              })
+            );
+            return;
+          }
+          if (isFirebaseAdmin) {
+            await syncKnownUsersToDirectory(found);
+          }
+          found.forEach((u) => {
+            adminSearchBox.appendChild(
+              el(
+                'div',
+                { className: 'list-row', style: { padding: '8px 4px' } },
+                avatarEl({ id: u.userId, name: u.displayName || u.loginId, size: 'sm' }),
+                el(
+                  'div',
+                  { className: 'list-row-main' },
+                  el('div', { className: 'list-row-title', text: u.displayName || '(이름 없음)' }),
+                  el('div', { className: 'list-row-sub', text: `@${u.loginId}` })
+                ),
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-secondary',
+                  style: { minHeight: '30px', padding: '0 10px', fontSize: '12px' },
+                  text: '목록에 추가',
+                  onClick: () => {
+                    showToast(`${u.displayName || u.loginId} 계정을 관리자 목록에 동기화했습니다.`);
+                    loadAdmin();
+                  },
+                })
+              )
+            );
+          });
+        };
+
+        const engineBanner = el(
+          'div',
+          { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
+          el('span', {
+            className: 'status-chip ok',
+            text: isGasAdmin ? 'Apps Script + Firebase 관리자 연결됨' : 'Firebase 실시간 관리자 작동 중',
+          }),
+          pingRes?.ok
+            ? el('span', { className: 'status-chip ok', text: `백엔드 응답: ${pingRes.latencyMs}ms` })
+            : null,
+          pingRes?.data?.pushConfigured
+            ? el('span', { className: 'status-chip ok', text: '서버 FCM 푸시: 정상' })
+            : null
+        );
+        adminBody.appendChild(engineBanner);
 
         if (needsSheetMigration) {
           adminBody.appendChild(
@@ -1315,6 +1551,43 @@ export function openExpandedSettingsModal({
           );
         }
 
+        const optionalGasDetails = isFirebaseAdmin
+          ? el(
+              'details',
+              { style: { fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px' } },
+              el('summary', {
+                style: { cursor: 'pointer', fontWeight: '600', padding: '4px 0' },
+                text: '고급 · Google Apps Script 시트 백엔드 수동 업데이트 (선택 사항)',
+              }),
+              el(
+                'div',
+                { className: 'list-card', style: { padding: '12px', marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '8px' } },
+                el('div', {
+                  style: { fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.5' },
+                  text: '현재 모든 실시간 대화·푸시·관리자 기능이 Firebase로 자동 작동 중이라 업데이트가 필요 없습니다. 나중에 시트 직접 연동이 필요할 때만 사용하세요.',
+                }),
+                el(
+                  'div',
+                  { style: { display: 'flex', gap: '8px' } },
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-secondary',
+                    style: { flex: '1', minHeight: '34px', fontSize: '12px' },
+                    text: '통합 코드 복사',
+                    onClick: () => copyGasFile('ALL_IN_ONE_Code.gs', '통합 Code.gs'),
+                  }),
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-secondary',
+                    style: { flex: '1', minHeight: '34px', fontSize: '12px' },
+                    text: '파일 다운로드',
+                    onClick: () => downloadGasFile('ALL_IN_ONE_Code.gs'),
+                  })
+                )
+              )
+            )
+          : null;
+
         adminBody.append(
           el(
             'div',
@@ -1325,8 +1598,8 @@ export function openExpandedSettingsModal({
               { className: 'admin-stat-grid' },
               el('div', { className: 'admin-stat-card' }, el('div', { className: 'admin-stat-label', text: '활성 회원 / 전체' }), el('div', { className: 'admin-stat-value', text: `${stats.activeUsers} / ${stats.totalUsers}` })),
               el('div', { className: 'admin-stat-card' }, el('div', { className: 'admin-stat-label', text: '채팅방 수' }), el('div', { className: 'admin-stat-value', text: String(stats.roomsCount) })),
-              el('div', { className: 'admin-stat-card' }, el('div', { className: 'admin-stat-label', text: '누적 메시지' }), el('div', { className: 'admin-stat-value', text: String(stats.messagesCount) })),
-              el('div', { className: 'admin-stat-card' }, el('div', { className: 'admin-stat-label', text: '등록 푸시 기기' }), el('div', { className: 'admin-stat-value', text: String(stats.pushDevicesCount) }))
+              el('div', { className: 'admin-stat-card' }, el('div', { className: 'admin-stat-label', text: isGasAdmin ? '누적 메시지' : 'Drive 사용량' }), el('div', { className: 'admin-stat-value', text: isGasAdmin ? String(stats.messagesCount) : formatBytes(state.storage?.usedBytes || 0) })),
+              el('div', { className: 'admin-stat-card' }, el('div', { className: 'admin-stat-label', text: '푸시 활성 기기' }), el('div', { className: 'admin-stat-value', text: String(stats.pushDevicesCount) }))
             )
           ),
           el(
@@ -1343,9 +1616,16 @@ export function openExpandedSettingsModal({
                 style: { minHeight: '40px', padding: '0 14px', flexShrink: '0' },
                 text: '저장',
                 onClick: async () => {
-                  const r = await callApi('adminSetInviteCode', { inviteCode: inviteInput.value.trim() });
-                  if (!r.ok) return showToast(r.error?.message || '저장 실패');
-                  showToast(inviteInput.value.trim() ? '초대 코드를 변경했습니다!' : '초대 코드 제한을 해제했습니다.');
+                  const code = inviteInput.value.trim();
+                  if (isGasAdmin) {
+                    const r = await callApi('adminSetInviteCode', { inviteCode: code });
+                    if (!r.ok) return showToast(r.error?.message || '저장 실패');
+                    await setAdminInviteCodeRealtime(code, state.me?.userId || '');
+                  } else {
+                    const r = await setAdminInviteCodeRealtime(code, state.me?.userId || '');
+                    if (!r.ok) return showToast(r.error || '저장 실패');
+                  }
+                  showToast(code ? '초대 코드를 즉시 적용했습니다!' : '초대 코드 제한을 해제했습니다.');
                 },
               })
             )
@@ -1353,7 +1633,7 @@ export function openExpandedSettingsModal({
           el(
             'div',
             { className: 'list-section', style: { marginBottom: '0' } },
-            el('div', { className: 'list-section-title', text: '전체 공지 푸시 발송' }),
+            el('div', { className: 'list-section-title', text: '전체 공지 알림 발송' }),
             el(
               'div',
               { className: 'list-card', style: { padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '8px' } },
@@ -1362,21 +1642,61 @@ export function openExpandedSettingsModal({
               el('button', {
                 type: 'button',
                 className: 'btn btn-secondary btn-block',
-                text: '전체 등록 기기에 공지 푸시 보내기',
+                text: '전체 접속 기기에 실시간 공지 보내기',
                 onClick: async () => {
-                  if (!noticeBody.value.trim()) return showToast('공지 내용을 입력해 주세요.');
-                  const r = await callApi('adminBroadcastPush', {
-                    title: noticeTitle.value.trim() || 'Echo 공지사항',
-                    body: noticeBody.value.trim(),
-                  });
-                  if (!r.ok) return showToast(r.error?.message || '발송 실패');
+                  const title = noticeTitle.value.trim() || 'Echo 공지사항';
+                  const body = noticeBody.value.trim();
+                  if (!body) return showToast('공지 내용을 입력해 주세요.');
+                  if (isGasAdmin) {
+                    const [gasR] = await Promise.all([
+                      callApi('adminBroadcastPush', { title, body }),
+                      sendAdminBroadcastRealtime({ title, body, senderId: state.me?.userId, senderName: state.me?.displayName }),
+                    ]);
+                    if (!gasR.ok) return showToast(gasR.error?.message || '발송 실패');
+                    showToast(`전체 공지 푸시 발송 완료 (${gasR.data.sent}/${gasR.data.total}대)`);
+                  } else {
+                    const fbR = await sendAdminBroadcastRealtime({
+                      title,
+                      body,
+                      senderId: state.me?.userId,
+                      senderName: state.me?.displayName,
+                    });
+                    if (!fbR.ok) return showToast(fbR.error || '발송 실패');
+                    showToast('전체 접속 기기에 실시간 공지를 발송했습니다!');
+                  }
                   noticeTitle.value = '';
                   noticeBody.value = '';
-                  showToast(`전체 공지 푸시 발송 완료 (${r.data.sent}/${r.data.total}대)`);
                 },
               })
             )
           ),
+          isFirebaseAdmin
+            ? el(
+                'div',
+                { className: 'list-section', style: { marginBottom: '0' } },
+                el('div', { className: 'list-section-title', text: '회원 검색' }),
+                el(
+                  'form',
+                  {
+                    className: 'list-card',
+                    style: { padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '8px' },
+                    onSubmit: runAdminUserSearch,
+                  },
+                  el(
+                    'div',
+                    { style: { display: 'flex', gap: '8px' } },
+                    adminSearchInput,
+                    el('button', {
+                      type: 'submit',
+                      className: 'btn btn-primary',
+                      style: { minHeight: '40px', padding: '0 14px', flexShrink: '0' },
+                      text: '검색',
+                    })
+                  ),
+                  adminSearchBox
+                )
+              )
+            : null,
           el(
             'div',
             { className: 'list-section', style: { marginBottom: '0' } },
@@ -1436,19 +1756,41 @@ export function openExpandedSettingsModal({
                         className: 'field-group',
                         onSubmit: async (e) => {
                           e.preventDefault();
-                          const r = await callApi('adminUpdateUser', {
-                            targetUserId: u.userId,
-                            loginId: idIn.value.trim().toLowerCase(),
-                            displayName: nameIn.value.trim(),
-                            role: roleVal,
-                            deleted: delVal,
-                          });
-                          if (!r.ok) return showToast(r.error?.message || '수정 실패');
-                          if (u.userId === state.me.userId && r.data?.user) {
-                            Object.assign(state.me, r.data.user);
+                          const nextLogin = idIn.value.trim().toLowerCase();
+                          const nextName = nameIn.value.trim();
+                          if (!nextName) return showToast('표시 이름을 입력해 주세요.');
+                          let updatedUser = null;
+                          if (isGasAdmin) {
+                            const r = await callApi('adminUpdateUser', {
+                              targetUserId: u.userId,
+                              loginId: nextLogin,
+                              displayName: nextName,
+                              role: roleVal,
+                              deleted: delVal,
+                            });
+                            if (!r.ok) return showToast(r.error?.message || '수정 실패');
+                            updatedUser = r.data?.user || null;
+                            await adminUpdateUserRealtime(u.userId, {
+                              loginId: nextLogin,
+                              displayName: nextName,
+                              role: roleVal,
+                              deleted: delVal,
+                            });
+                          } else {
+                            const r = await adminUpdateUserRealtime(u.userId, {
+                              loginId: nextLogin,
+                              displayName: nextName,
+                              role: roleVal,
+                              deleted: delVal,
+                            });
+                            if (!r.ok) return showToast(r.error || '수정 실패');
+                            updatedUser = r.user;
+                          }
+                          if (u.userId === state.me.userId && updatedUser) {
+                            Object.assign(state.me, updatedUser);
                             if (onProfileUpdated) onProfileUpdated();
                           }
-                          showToast('회원 정보를 수정했습니다!');
+                          showToast('회원 정보를 실시간 반영했습니다!');
                           closeEdit();
                           loadAdmin();
                         },
@@ -1495,7 +1837,8 @@ export function openExpandedSettingsModal({
                 );
               })
             )
-          )
+          ),
+          optionalGasDetails
         );
       };
 

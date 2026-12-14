@@ -12,6 +12,13 @@ const FB_VER = '10.14.1';
 const COL_ROOMS = 'echo_rt_rooms';
 const COL_INBOX = 'echo_rt_inbox';
 
+function safeDocId(raw) {
+  let s = String(raw || 'unknown').replace(/\//g, '_').trim();
+  if (!s) s = 'unknown';
+  if (/^__.*__$/.test(s)) s = `id_${s}`;
+  return s.slice(0, 140);
+}
+
 let fbApp = null;
 let db = null;
 let fsMod = null;
@@ -27,7 +34,13 @@ let unsubRoomTyping = null;
 let unsubRoomReads = null;
 let unsubRoomEvents = null;
 let unsubInbox = null;
+let unsubBroadcast = null;
+let unsubMyAdminState = null;
 let subscribedRoomId = null;
+
+const ADMIN_SYS_ROOM = 'echo_sys_admin';
+const ADMIN_CONFIG_DOC = 'echo_sys_admin_config';
+const ADMIN_BROADCAST_DOC = 'echo_sys_broadcast';
 
 export const FIRESTORE_RULES_SNIPPET = `rules_version = '2';
 service cloud.firestore {
@@ -153,12 +166,13 @@ export async function initRealtimeEngine({ forceRetry = false } = {}) {
         db = firestoreMod.getFirestore(fbApp);
       }
 
-      // 가벼운 읽기 프로브로 Firestore 활성화 + 보안 규칙 정상 여부 즉시 확인 (5초 타임아웃)
+      // 가벼운 서버 읽기 프로브로 Firestore 활성화 + 보안 규칙 정상 여부 확인 (10초 타임아웃)
       const t0 = performance.now();
-      const probeRef = firestoreMod.doc(db, COL_INBOX, '__echo_health_probe__');
+      const probeRef = firestoreMod.doc(db, COL_INBOX, 'echo_health_probe');
+      const readFn = firestoreMod.getDocFromServer || firestoreMod.getDoc;
       await Promise.race([
-        firestoreMod.getDoc(probeRef),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('offline')), 5000)),
+        readFn(probeRef),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('offline')), 10000)),
       ]);
       rtLatencyMs = Math.max(1, Math.round(performance.now() - t0));
       setStatus('connected', '');
@@ -192,12 +206,16 @@ export function unsubscribeRealtimeRoom() {
 /** 모든 실시간 구독 종료 (로그아웃 시) */
 export function stopRealtimeEngine() {
   unsubscribeRealtimeRoom();
-  if (typeof unsubInbox === 'function') {
-    try {
-      unsubInbox();
-    } catch {}
+  for (const fn of [unsubInbox, unsubBroadcast, unsubMyAdminState]) {
+    if (typeof fn === 'function') {
+      try {
+        fn();
+      } catch {}
+    }
   }
   unsubInbox = null;
+  unsubBroadcast = null;
+  unsubMyAdminState = null;
 }
 
 /**
@@ -213,7 +231,7 @@ export function subscribeRealtimeInbox(userId, onInboxSignal) {
   if (!userId || !db || !fsMod || rtStatus !== 'connected') return;
 
   const startedAt = Date.now() - 2000;
-  const ref = fsMod.doc(db, COL_INBOX, String(userId));
+  const ref = fsMod.doc(db, COL_INBOX, safeDocId(userId));
   let isFirstSnapshot = true;
 
   unsubInbox = fsMod.onSnapshot(
@@ -253,7 +271,7 @@ export function subscribeRealtimeRoom(
   subscribedRoomId = roomId;
 
   const { collection, query, orderBy, limit, onSnapshot } = fsMod;
-  const rid = String(roomId);
+  const rid = safeDocId(roomId);
   const subStartedAt = Date.now() - 3000;
 
   // 1) 실시간 메시지 스트림 (최근 40건)
@@ -374,8 +392,8 @@ export async function publishRealtimeMessage(roomId, msg, recipientUserIds = [])
   if (!roomId || !msg || !db || !fsMod || rtStatus !== 'connected') return false;
   try {
     const { doc, setDoc } = fsMod;
-    const rid = String(roomId);
-    const docId = String(msg.clientMsgId || `seq_${msg.seq || Date.now()}`);
+    const rid = safeDocId(roomId);
+    const docId = safeDocId(msg.clientMsgId || `seq_${msg.seq || Date.now()}`);
     const now = Number(msg.createdAt || Date.now());
     const payload = {
       roomId: rid,
@@ -402,7 +420,7 @@ export async function publishRealtimeMessage(roomId, msg, recipientUserIds = [])
       if (!uid || String(uid) === payload.senderId) continue;
       writes.push(
         setDoc(
-          doc(db, COL_INBOX, String(uid)),
+          doc(db, COL_INBOX, safeDocId(uid)),
           {
             roomId: rid,
             senderId: payload.senderId,
@@ -432,10 +450,11 @@ export async function confirmRealtimeMessage(roomId, clientMsgId, confirmedMsg) 
   if (!roomId || !clientMsgId || !confirmedMsg || !db || !fsMod || rtStatus !== 'connected') return;
   try {
     const { doc, setDoc } = fsMod;
+    const rid = safeDocId(roomId);
     await setDoc(
-      doc(db, COL_ROOMS, String(roomId), 'messages', String(clientMsgId)),
+      doc(db, COL_ROOMS, rid, 'messages', safeDocId(clientMsgId)),
       {
-        roomId: String(roomId),
+        roomId: rid,
         seq: Number(confirmedMsg.seq || 0),
         messageId: String(confirmedMsg.messageId || ''),
         senderId: String(confirmedMsg.senderId || ''),
@@ -451,7 +470,7 @@ export async function publishRealtimeTyping(roomId, userId, displayName, isTypin
   if (!roomId || !userId || !db || !fsMod || rtStatus !== 'connected') return;
   try {
     const { doc, setDoc } = fsMod;
-    await setDoc(doc(db, COL_ROOMS, String(roomId), 'typing', String(userId)), {
+    await setDoc(doc(db, COL_ROOMS, safeDocId(roomId), 'typing', safeDocId(userId)), {
       userId: String(userId),
       displayName: String(displayName || '사용자'),
       isTyping: Boolean(isTyping),
@@ -466,7 +485,7 @@ export async function publishRealtimeRead(roomId, userId, seq) {
   try {
     const { doc, setDoc } = fsMod;
     await setDoc(
-      doc(db, COL_ROOMS, String(roomId), 'reads', String(userId)),
+      doc(db, COL_ROOMS, safeDocId(roomId), 'reads', safeDocId(userId)),
       {
         userId: String(userId),
         seq: Number(seq),
@@ -483,11 +502,308 @@ export async function publishRealtimeRoomEvent(roomId, actorId, type, extra = {}
   try {
     const { doc, setDoc } = fsMod;
     const evtId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    await setDoc(doc(db, COL_ROOMS, String(roomId), 'events', evtId), {
+    await setDoc(doc(db, COL_ROOMS, safeDocId(roomId), 'events', evtId), {
       type: String(type || 'refresh'),
       actorId: String(actorId || ''),
       at: Date.now(),
       ...extra,
     });
   } catch {}
+}
+
+/* ==========================================================================
+ * Cloud Firestore 기반 실시간 관리자 엔진
+ * (기존 게시된 Firestore 보안 규칙과 100% 호환 — Apps Script 수동 업데이트 불필요)
+ * ========================================================================== */
+
+function normalizeAdminUserDoc(raw, fallbackId = '') {
+  if (!raw) return null;
+  const userId = String(raw.userId || fallbackId || '');
+  if (!userId) return null;
+  const rawLogin = String(raw.loginId || '').trim();
+  const low = rawLogin.toLowerCase();
+  const isTargetAdmin = low === 'lee0503' || low === 'lsj0503';
+  const loginId = isTargetAdmin ? 'lsj0503' : rawLogin;
+  const rawName = String(raw.displayName || '').trim();
+  const displayName = isTargetAdmin && rawName === '이서준' ? 'ㅇㅅㅈ' : rawName;
+  const role = isTargetAdmin || raw.role === 'admin' ? 'admin' : 'user';
+  return {
+    userId,
+    loginId,
+    displayName,
+    statusMessage: String(raw.statusMessage || ''),
+    role,
+    deleted: Boolean(raw.deleted),
+    pushRegistered: Boolean(raw.pushRegistered),
+    roomsCount: Number(raw.roomsCount || 0),
+    createdAt: Number(raw.createdAt || raw.updatedAt || 0),
+    lastSeenAt: Number(raw.lastSeenAt || raw.updatedAt || 0),
+    updatedAt: Number(raw.updatedAt || 0),
+    editedByAdmin: Boolean(raw.editedByAdmin),
+  };
+}
+
+/** 로그인 사용자의 최신 프로필/기기 상태를 Firestore 회원 디렉토리에 자동 동기화 */
+export async function syncUserDirectoryProfile(user, extra = {}) {
+  if (!user?.userId || !db || !fsMod || rtStatus !== 'connected') return false;
+  try {
+    const { doc, getDoc, setDoc } = fsMod;
+    const uid = safeDocId(user.userId);
+    const ref = doc(db, COL_ROOMS, ADMIN_SYS_ROOM, 'typing', uid);
+    let prev = null;
+    try {
+      const snap = await getDoc(ref);
+      if (snap.exists()) prev = snap.data();
+    } catch {}
+
+    const base = normalizeAdminUserDoc({
+      userId: user.userId,
+      loginId: prev?.editedByAdmin && prev?.loginId ? prev.loginId : user.loginId,
+      displayName: prev?.editedByAdmin && prev?.displayName ? prev.displayName : user.displayName,
+      statusMessage: user.statusMessage ?? prev?.statusMessage ?? '',
+      role: prev?.editedByAdmin ? prev.role : user.role || prev?.role || 'user',
+      deleted: Boolean(prev?.deleted),
+      pushRegistered:
+        typeof extra.pushRegistered === 'boolean' ? extra.pushRegistered : Boolean(prev?.pushRegistered),
+      roomsCount:
+        typeof extra.roomsCount === 'number' ? extra.roomsCount : Number(prev?.roomsCount || 0),
+      createdAt: Number(prev?.createdAt || user.createdAt || Date.now()),
+      lastSeenAt: Date.now(),
+      updatedAt: Date.now(),
+      editedByAdmin: Boolean(prev?.editedByAdmin),
+    });
+
+    await setDoc(ref, base, { merge: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 친구/대화방 멤버로 확인된 계정들도 디렉토리에 비차단 백필 */
+export async function syncKnownUsersToDirectory(users = []) {
+  if (!Array.isArray(users) || users.length === 0 || !db || !fsMod || rtStatus !== 'connected') return;
+  try {
+    const { doc, getDoc, setDoc } = fsMod;
+    const tasks = users.slice(0, 30).map(async (u) => {
+      if (!u?.userId) return;
+      const uid = safeDocId(u.userId);
+      const ref = doc(db, COL_ROOMS, ADMIN_SYS_ROOM, 'typing', uid);
+      const snap = await getDoc(ref).catch(() => null);
+      if (snap && snap.exists()) return; // 이미 등록된 회원은 덮어쓰지 않음
+      const payload = normalizeAdminUserDoc({
+        userId: u.userId,
+        loginId: u.loginId || '',
+        displayName: u.displayName || '',
+        statusMessage: u.statusMessage || '',
+        role: u.role || 'user',
+        deleted: Boolean(u.deleted),
+        createdAt: Number(u.createdAt || Date.now()),
+        lastSeenAt: Number(u.lastSeenAt || Date.now()),
+        updatedAt: Date.now(),
+      });
+      await setDoc(ref, payload, { merge: true });
+    });
+    await Promise.allSettled(tasks);
+  } catch {}
+}
+
+/** 특정 사용자의 관리자 오버라이드(권한·정지·표시 이름) 조회 */
+export async function getUserAdminOverride(userId) {
+  if (!userId) return null;
+  if (!db || !fsMod || rtStatus !== 'connected') {
+    const ok = await initRealtimeEngine();
+    if (!ok) return null;
+  }
+  try {
+    const { doc, getDoc } = fsMod;
+    const snap = await getDoc(doc(db, COL_ROOMS, ADMIN_SYS_ROOM, 'typing', safeDocId(userId)));
+    if (!snap.exists()) return null;
+    return normalizeAdminUserDoc(snap.data(), userId);
+  } catch {
+    return null;
+  }
+}
+
+/** 전체 회원 목록 조회 (관리자 대시보드용) */
+export async function listAdminUsersFromRealtime() {
+  if (!db || !fsMod || rtStatus !== 'connected') {
+    const ok = await initRealtimeEngine();
+    if (!ok) return [];
+  }
+  try {
+    const { collection, getDocs } = fsMod;
+    const snap = await getDocs(collection(db, COL_ROOMS, ADMIN_SYS_ROOM, 'typing'));
+    const list = [];
+    snap.forEach((docSnap) => {
+      const normalized = normalizeAdminUserDoc(docSnap.data(), docSnap.id);
+      if (normalized && normalized.userId !== 'probe_check') {
+        list.push(normalized);
+      }
+    });
+    list.sort((a, b) => {
+      if (a.role === 'admin' && b.role !== 'admin') return -1;
+      if (a.role !== 'admin' && b.role === 'admin') return 1;
+      return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
+    });
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+/** 관리자: 회원 정보(아이디/이름/권한/정지 상태) 즉시 반영 */
+export async function adminUpdateUserRealtime(targetUserId, patch = {}) {
+  if (!targetUserId) return { ok: false, error: '대상 회원이 필요합니다.' };
+  if (!db || !fsMod || rtStatus !== 'connected') {
+    const ok = await initRealtimeEngine();
+    if (!ok) return { ok: false, error: 'Firebase 실시간 연결이 필요합니다.' };
+  }
+  try {
+    const { doc, getDoc, setDoc } = fsMod;
+    const uid = safeDocId(targetUserId);
+    const ref = doc(db, COL_ROOMS, ADMIN_SYS_ROOM, 'typing', uid);
+    const prevSnap = await getDoc(ref).catch(() => null);
+    const prev = prevSnap?.exists() ? prevSnap.data() : {};
+
+    const nextPayload = normalizeAdminUserDoc({
+      ...prev,
+      userId: String(targetUserId),
+      loginId: patch.loginId !== undefined ? String(patch.loginId).trim().toLowerCase() : prev.loginId || '',
+      displayName: patch.displayName !== undefined ? String(patch.displayName).trim() : prev.displayName || '',
+      role: patch.role !== undefined ? (patch.role === 'admin' ? 'admin' : 'user') : prev.role || 'user',
+      deleted: typeof patch.deleted === 'boolean' ? patch.deleted : Boolean(prev.deleted),
+      editedByAdmin: true,
+      updatedAt: Date.now(),
+    });
+
+    await setDoc(ref, nextPayload, { merge: true });
+    return { ok: true, user: nextPayload };
+  } catch (err) {
+    return { ok: false, error: err?.message || '회원 수정 실패' };
+  }
+}
+
+/** 내 계정의 관리자 변경(권한 부여/정지/이름 변경) 실시간 감지 */
+export function subscribeMyAdminAccountState(userId, onStateChange) {
+  if (typeof unsubMyAdminState === 'function') {
+    try {
+      unsubMyAdminState();
+    } catch {}
+    unsubMyAdminState = null;
+  }
+  if (!userId || !db || !fsMod || rtStatus !== 'connected') return;
+
+  const ref = fsMod.doc(db, COL_ROOMS, ADMIN_SYS_ROOM, 'typing', safeDocId(userId));
+  unsubMyAdminState = fsMod.onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      const u = normalizeAdminUserDoc(snap.data(), userId);
+      if (u && onStateChange) onStateChange(u);
+    },
+    () => {}
+  );
+}
+
+/** 관리자 설정(초대 코드) 조회 */
+export async function getAdminConfigRealtime() {
+  if (!db || !fsMod || rtStatus !== 'connected') {
+    const ok = await initRealtimeEngine();
+    if (!ok) return { inviteCode: '' };
+  }
+  try {
+    const { doc, getDoc } = fsMod;
+    const snap = await getDoc(doc(db, COL_INBOX, ADMIN_CONFIG_DOC));
+    if (!snap.exists()) return { inviteCode: '' };
+    const d = snap.data() || {};
+    return {
+      inviteCode: String(d.inviteCode || '').trim(),
+      updatedAt: Number(d.at || 0),
+    };
+  } catch {
+    return { inviteCode: '' };
+  }
+}
+
+/** 관리자: 회원가입 초대 코드 즉시 저장/해제 */
+export async function setAdminInviteCodeRealtime(inviteCode, actorId = '') {
+  if (!db || !fsMod || rtStatus !== 'connected') {
+    const ok = await initRealtimeEngine();
+    if (!ok) return { ok: false, error: 'Firebase 실시간 연결이 필요합니다.' };
+  }
+  try {
+    const { doc, setDoc } = fsMod;
+    const code = String(inviteCode || '').trim();
+    await setDoc(
+      doc(db, COL_INBOX, ADMIN_CONFIG_DOC),
+      {
+        roomId: ADMIN_SYS_ROOM,
+        at: Date.now(),
+        inviteCode: code,
+        updatedBy: String(actorId || ''),
+      },
+      { merge: true }
+    );
+    return { ok: true, inviteCode: code };
+  } catch (err) {
+    return { ok: false, error: err?.message || '초대 코드 저장 실패' };
+  }
+}
+
+/** 관리자: 전체 접속 기기에 실시간 공지 발송 */
+export async function sendAdminBroadcastRealtime({ title, body, senderId = '', senderName = '관리자' }) {
+  if (!db || !fsMod || rtStatus !== 'connected') {
+    const ok = await initRealtimeEngine();
+    if (!ok) return { ok: false, error: 'Firebase 실시간 연결이 필요합니다.' };
+  }
+  try {
+    const { doc, setDoc } = fsMod;
+    const now = Date.now();
+    await setDoc(doc(db, COL_INBOX, ADMIN_BROADCAST_DOC), {
+      roomId: ADMIN_BROADCAST_DOC,
+      at: now,
+      broadcastId: `bc_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      title: String(title || 'Echo 공지사항').slice(0, 60),
+      body: String(body || '').slice(0, 240),
+      senderId: String(senderId || ''),
+      senderName: String(senderName || '관리자'),
+    });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || '공지 발송 실패' };
+  }
+}
+
+/** 전체 공지 실시간 수신 구독 */
+export function subscribeAdminBroadcast(myUserId, onBroadcast) {
+  if (typeof unsubBroadcast === 'function') {
+    try {
+      unsubBroadcast();
+    } catch {}
+    unsubBroadcast = null;
+  }
+  if (!db || !fsMod || rtStatus !== 'connected') return;
+
+  const startedAt = Date.now() - 2000;
+  let lastSeenId = '';
+  let isFirst = true;
+
+  unsubBroadcast = fsMod.onSnapshot(
+    fsMod.doc(db, COL_INBOX, ADMIN_BROADCAST_DOC),
+    (snap) => {
+      if (isFirst) {
+        isFirst = false;
+        if (snap.exists()) lastSeenId = String(snap.data()?.broadcastId || '');
+        return;
+      }
+      if (!snap.exists()) return;
+      const d = snap.data() || {};
+      const bid = String(d.broadcastId || d.at || '');
+      if (!bid || bid === lastSeenId || Number(d.at || 0) < startedAt) return;
+      lastSeenId = bid;
+      if (onBroadcast) onBroadcast(d);
+    },
+    () => {}
+  );
 }

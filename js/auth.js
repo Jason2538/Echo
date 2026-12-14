@@ -12,6 +12,7 @@ import {
   onPwaInstallStateChange,
   isIosSafariNotInstalled,
 } from './push.js';
+import { getAdminConfigRealtime, getUserAdminOverride } from './realtime-fb.js';
 
 /** 로그인 / 회원가입 화면 렌더링 */
 export function renderAuthScreen({ onLoginSuccess }) {
@@ -150,6 +151,17 @@ export function renderAuthScreen({ onLoginSuccess }) {
       submitBtn.disabled = true;
       submitBtn.textContent = isSignup ? '가입 처리 중…' : '로그인 중…';
 
+      if (isSignup) {
+        const cfg = await getAdminConfigRealtime().catch(() => ({ inviteCode: '' }));
+        if (cfg?.inviteCode && inviteCode !== cfg.inviteCode) {
+          busy = false;
+          submitBtn.disabled = false;
+          submitBtn.textContent = '가입하고 시작하기';
+          errorEl.textContent = '초대 코드가 올바르지 않습니다.';
+          return;
+        }
+      }
+
       const deviceInfo = navigator.userAgent.slice(0, 100);
       let res = await callApi(
         isSignup ? 'signup' : 'login',
@@ -172,6 +184,22 @@ export function renderAuthScreen({ onLoginSuccess }) {
           if (fallbackRes.ok) {
             res = fallbackRes;
           }
+        }
+      }
+
+      if (res.ok && res.data?.user?.userId) {
+        const adminState = await getUserAdminOverride(res.data.user.userId).catch(() => null);
+        if (adminState?.deleted) {
+          busy = false;
+          submitBtn.disabled = false;
+          submitBtn.textContent = isSignup ? '가입하고 시작하기' : '로그인';
+          errorEl.textContent = '관리자에 의해 정지된 계정입니다.';
+          return;
+        }
+        if (adminState?.editedByAdmin) {
+          if (adminState.displayName) res.data.user.displayName = adminState.displayName;
+          if (adminState.loginId) res.data.user.loginId = adminState.loginId;
+          if (adminState.role) res.data.user.role = adminState.role;
         }
       }
 

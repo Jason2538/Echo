@@ -8,6 +8,9 @@
 /** Users 시트에 role(11열) 컬럼이 없으면 자동 추가 */
 function ensureRoleColumn() {
   var sheet = getSheet('Users');
+  if (typeof sheet.getMaxColumns === 'function' && sheet.getMaxColumns() < 11) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), 11 - sheet.getMaxColumns());
+  }
   var lastCol = Math.max(sheet.getLastColumn(), 10);
   if (lastCol < 11) {
     sheet.getRange(1, 11).setValue('role');

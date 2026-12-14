@@ -1,12 +1,17 @@
 /**
- * ===========================================================================
- * Echo Messenger 통합 Google Apps Script 백엔드 (ALL_IN_ONE_Code.gs)
- * - 실시간 고속 캐싱 + 앱 종료 상태 백그라운드 FCM 푸시 + 관리자 API + 계정 마이그레이션
- * - 사용법: Apps Script 편집기에서 기존 .gs 파일 코드를 모두 지우고
- *           Code.gs 하나에 이 파일 전체를 붙여넣고 저장 후
- *           [배포 → 배포 관리 → 연필 아이콘 → 새 버전 → 배포]를 누르세요.
- * ===========================================================================
+ * ============================================================================
+ * Echo Messenger — Google Apps Script 통합 백엔드 (ALL_IN_ONE_Code.gs v2.0)
+ * ============================================================================
+ * [초간단 설치 방법 — 1분 완료]
+ * 1. Apps Script 편집기 왼쪽 [파일] 목록에서 기존 .gs 파일들을 모두 삭제하고
+ *    Code.gs 파일 1개만 남기세요. (예전 Main.gs가 남아있으면 충돌합니다!)
+ * 2. Code.gs 기존 내용을 모두 지우고 이 파일 전체를 붙여넣은 뒤 저장(Ctrl+S)하세요.
+ * 3. 상단 함수 드롭다운에서 migrateAdminAccount 를 선택하고 [실행]을 1회 누르세요.
+ * 4. 오른쪽 위 [배포] -> [배포 관리] -> 연필(수정) -> 버전 [새 버전] -> [배포] 클릭!
+ *    (기존 웹앱 URL과 스프레드시트 대화·친구·드라이브 파일이 100% 그대로 유지됩니다)
+ * ============================================================================
  */
+
 
 // ==================== Util.gs ====================
 /**
@@ -365,7 +370,8 @@ function getUserById(userId) {
   var sheet = getSheet('Users');
   var rowIdx = findRowByColumn(sheet, 1, userId);
   if (rowIdx < 2) return null;
-  var colCount = Math.max(sheet.getLastColumn(), 11);
+  var maxCols = typeof sheet.getMaxColumns === 'function' ? sheet.getMaxColumns() : 26;
+  var colCount = Math.min(maxCols, Math.max(sheet.getLastColumn(), 11));
   var r = sheet.getRange(rowIdx, 1, 1, colCount).getValues()[0];
   var loginId = String(r[1]);
   var lidLow = loginId.toLowerCase();
@@ -467,7 +473,8 @@ function handleLogin(p) {
     return errResponse('INVALID_CREDENTIALS', '아이디 또는 비밀번호가 올바르지 않습니다.');
   }
 
-  var colCount = Math.max(sheet.getLastColumn(), 11);
+  var maxCols = typeof sheet.getMaxColumns === 'function' ? sheet.getMaxColumns() : 26;
+  var colCount = Math.min(maxCols, Math.max(sheet.getLastColumn(), 11));
   var row = sheet.getRange(rowIdx, 1, 1, colCount).getValues()[0];
   if (row[9]) {
     return errResponse('ACCOUNT_DELETED', '탈퇴한 계정입니다.');
@@ -1952,6 +1959,9 @@ function dispatchFcmBatch(tokens, msg) {
 /** Users 시트에 role(11열) 컬럼이 없으면 자동 추가 */
 function ensureRoleColumn() {
   var sheet = getSheet('Users');
+  if (typeof sheet.getMaxColumns === 'function' && sheet.getMaxColumns() < 11) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), 11 - sheet.getMaxColumns());
+  }
   var lastCol = Math.max(sheet.getLastColumn(), 10);
   if (lastCol < 11) {
     sheet.getRange(1, 11).setValue('role');
@@ -2187,6 +2197,9 @@ function doPost(e) {
     if (action === 'ping') {
       return okResponse({
         status: 'ok',
+        version: '2.0',
+        adminSupported: true,
+        pushDelaySupported: true,
         serverTime: Date.now(),
         configured: Boolean(getProp('SPREADSHEET_ID')),
         pushConfigured: Boolean(getProp('FCM_SA_JSON')),
@@ -2273,6 +2286,9 @@ function doPost(e) {
         return errResponse('UNKNOWN_ACTION', '알 수 없는 action입니다: ' + action);
     }
   } catch (err) {
+    if (err && err.message === 'ADMIN_REQUIRED') {
+      return errResponse('ADMIN_REQUIRED', '관리자 권한이 필요합니다.');
+    }
     return errResponse('SERVER_ERROR', err && err.message ? err.message : String(err));
   }
 }
@@ -2281,6 +2297,9 @@ function doPost(e) {
 function doGet() {
   return okResponse({
     app: 'Echo Messenger API',
+    version: '2.0',
+    adminSupported: true,
+    pushDelaySupported: true,
     status: 'online',
     serverTime: Date.now(),
   });
