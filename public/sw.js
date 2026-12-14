@@ -6,7 +6,7 @@
  * - Stale-While-Revalidate + 푸시 인박스로 알림 클릭 시 0초에 가까운 즉시 화면 복원
  */
 
-const CACHE_VERSION = 'echo-shell-v9';
+const CACHE_VERSION = 'echo-shell-v10';
 const PUSH_INBOX_CACHE = 'echo-push-inbox-v1';
 const PUSH_INBOX_KEY = './__echo_push_inbox__.json';
 const RESUB_FLAG_KEY = './__echo_resub_needed__.json';
@@ -27,6 +27,7 @@ const STATIC_SHELL = [
   './js/chat.js',
   './js/apple-ui.js',
   './js/push.js',
+  './js/realtime-fb.js',
   './js/settings-modal.js',
   './js/store.js',
   './js/sync.js',

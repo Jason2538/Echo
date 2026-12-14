@@ -18,6 +18,11 @@ import {
   isStandalonePwa,
   isIosOrIpad,
 } from './push.js';
+import {
+  getRealtimeStatus,
+  initRealtimeEngine,
+  FIRESTORE_RULES_SNIPPET,
+} from './realtime-fb.js';
 
 const ACCENT_PRESETS = [
   { id: 'blurple', label: '인디고', hex: '#5865F2' },
@@ -556,11 +561,95 @@ export function openExpandedSettingsModal({
           )
         : null;
 
+      const rt = getRealtimeStatus();
+      const rtChip = rt.connected
+        ? el('span', { className: 'status-chip ok', text: `Firebase 실시간: 활성 (${rt.latencyMs ?? 50}ms)` })
+        : rt.status === 'connecting'
+        ? el('span', { className: 'status-chip warn', text: 'Firebase 실시간: 연결 중…' })
+        : el('span', { className: 'status-chip warn', text: 'Firebase 실시간: Firestore 설정 필요' });
+
+      const copyRulesSafe = async () => {
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(FIRESTORE_RULES_SNIPPET);
+            showToast('Firestore 보안 규칙을 복사했습니다!');
+            return;
+          }
+        } catch {}
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = FIRESTORE_RULES_SNIPPET;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+          showToast('Firestore 보안 규칙을 복사했습니다!');
+        } catch {
+          showToast('복사에 실패했습니다. 권한을 확인해 주세요.');
+        }
+      };
+
+      const rtCard = el(
+        'div',
+        { className: 'list-section' },
+        el('div', { className: 'list-section-title', text: '초고속 실시간 엔진 (Firebase Firestore · ~50ms)' }),
+        el(
+          'div',
+          {
+            className: 'list-card',
+            style: {
+              padding: '12px 14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+              borderColor: rt.connected ? 'var(--success)' : 'var(--accent)',
+            },
+          },
+          el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } }, rtChip),
+          el('div', {
+            style: { fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: '1.5' },
+            text: rt.connected
+              ? '메시지·읽음·입력 중 상태가 Firebase 실시간 소켓(~0.05초)으로 즉시 전송되며, 사진·파일은 Google Drive, 대화 원본은 Google Sheets에 자동 백업됩니다.'
+              : `Firebase 콘솔(${rt.projectId || 'echo-messenger-2538'}) → 빌드 → Firestore Database → [데이터베이스 만들기] 후, 아래 보안 규칙을 붙여넣어 [게시]하면 즉시 0.05초 실시간 모드로 자동 전환됩니다.${rt.error ? ` (${rt.error})` : ''}`,
+          }),
+          el(
+            'div',
+            { style: { display: 'flex', gap: '8px' } },
+            !rt.connected
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-primary',
+                  style: { flex: '1', minHeight: '36px', fontSize: '12.5px' },
+                  text: 'Firestore 보안 규칙 복사',
+                  onClick: copyRulesSafe,
+                })
+              : null,
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary',
+              style: { flex: '1', minHeight: '36px', fontSize: '12.5px' },
+              text: rt.connected ? '연결 다시 점검' : '설정 완료 · 실시간 연결 확인',
+              onClick: async () => {
+                showToast('Firebase 실시간 연결 확인 중…');
+                const ok = await initRealtimeEngine({ forceRetry: true });
+                if (ok) showToast('Firebase 초고속 실시간 모드(0.05초)가 활성화되었습니다!');
+                else showToast(getRealtimeStatus().error || 'Firestore 설정을 확인해 주세요.');
+                renderTabBody(false);
+              },
+            })
+          )
+        )
+      );
+
       bodyWrap.append(
+        rtCard,
         el(
           'div',
           { className: 'list-section' },
-          el('div', { className: 'list-section-title', text: '실시간 메시지 동기화 속도' }),
+          el('div', { className: 'list-section-title', text: '실시간 메시지 동기화 속도 (GAS 폴백)' }),
           makeSegmented(
             [
               { id: 'fast', label: '초고속 (즉시)' },

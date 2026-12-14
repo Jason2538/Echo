@@ -32,6 +32,16 @@ export class SyncEngine {
     this.lastActivity = Date.now();
     this.lastRoomCheck = Date.now();
     this.syncSpeed = SPEED_MAP[syncSpeed] ? syncSpeed : 'fast';
+    this.realtimeBacked = false;
+  }
+
+  setRealtimeBacked(enabled) {
+    const next = Boolean(enabled);
+    if (this.realtimeBacked === next) return;
+    this.realtimeBacked = next;
+    if (this.running && !this.inFlight) {
+      this.schedule();
+    }
   }
 
   _abortInFlight() {
@@ -148,6 +158,12 @@ export class SyncEngine {
 
   _nextDelay() {
     if (document.visibilityState !== 'visible') return null;
+    if (this.realtimeBacked) {
+      // Firebase Firestore 실시간 소켓 연결 중: GAS는 백그라운드 정합성 확인만 가볍게 수행
+      const idleMs = Date.now() - this.lastActivity;
+      if (idleMs > CONFIG.POLL_INTERVALS.IDLE_THRESHOLD) return 35000;
+      return this.openRoomId ? 12000 : 20000;
+    }
     const profile = SPEED_MAP[this.syncSpeed] || SPEED_MAP.fast;
     const idleMs = Date.now() - this.lastActivity;
     const base = this.openRoomId ? profile.active : profile.list;
