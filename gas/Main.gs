@@ -95,7 +95,7 @@ function doPost(e) {
       // 푸시
       case 'registerPushToken': return handleRegisterPushToken(userId, req);
       case 'unregisterPushToken': return handleUnregisterPushToken(userId, req);
-      case 'testPush': return handleTestPush(userId);
+      case 'testPush': return handleTestPush(userId, req);
 
       // 관리자 전용
       case 'adminOverview': return handleAdminOverview(userId);

@@ -80,30 +80,39 @@ const ICON_DEFS = {
   'wifi-off': { fill: false, body: '<line x1="2" y1="2" x2="22" y2="22"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M14.2 10.22A10.94 10.94 0 0 1 19 12.55"/><circle cx="12" cy="20" r="1" fill="currentColor"/>' },
 };
 
-/** 인라인 SVG 아이콘 생성 */
+const ICON_TEMPLATE_CACHE = new Map();
+
+/** 인라인 SVG 아이콘 생성 (템플릿 캐시 + cloneNode로 프레임 드롭 제로) */
 export function icon(name, cls = 'icon') {
-  const def = ICON_DEFS[name] || ICON_DEFS.info;
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('class', cls);
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('aria-hidden', 'true');
-  if (def.fill) {
-    svg.setAttribute('fill', 'currentColor');
-  } else {
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', def.sw || '1.8');
-    svg.setAttribute('stroke-linecap', 'round');
-    svg.setAttribute('stroke-linejoin', 'round');
+  const key = ICON_DEFS[name] ? name : 'info';
+  let tpl = ICON_TEMPLATE_CACHE.get(key);
+  if (!tpl) {
+    const def = ICON_DEFS[key];
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    if (def.fill) {
+      svg.setAttribute('fill', 'currentColor');
+    } else {
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', def.sw || '1.8');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+    }
+    const parsed = new DOMParser().parseFromString(
+      `<svg xmlns="http://www.w3.org/2000/svg">${def.body}</svg>`,
+      'image/svg+xml'
+    );
+    for (const child of Array.from(parsed.documentElement.childNodes)) {
+      svg.appendChild(document.importNode(child, true));
+    }
+    ICON_TEMPLATE_CACHE.set(key, svg);
+    tpl = svg;
   }
-  const parsed = new DOMParser().parseFromString(
-    `<svg xmlns="http://www.w3.org/2000/svg">${def.body}</svg>`,
-    'image/svg+xml'
-  );
-  for (const child of Array.from(parsed.documentElement.childNodes)) {
-    svg.appendChild(document.importNode(child, true));
-  }
-  return svg;
+  const cloned = tpl.cloneNode(true);
+  cloned.setAttribute('class', cls);
+  return cloned;
 }
 
 /** userId 기반 고정 파스텔 그라데이션 계산 */
@@ -179,7 +188,7 @@ export function showInAppBanner({ title, body, avatar, onClick }) {
     )
   );
   root.appendChild(banner);
-  requestAnimationFrame(() => banner.classList.add('show'));
+  requestAnimationFrame(() => requestAnimationFrame(() => banner.classList.add('show')));
   setTimeout(() => {
     banner.classList.remove('show');
     setTimeout(() => banner.remove(), 360);
@@ -226,32 +235,41 @@ export function openSheet({ title = '', content, onClose, wide = false }) {
   const backdrop = el('div', { className: 'sheet-backdrop', onClick: close }, panel);
   root.appendChild(backdrop);
   requestAnimationFrame(() => {
-    backdrop.classList.add('open');
-    app?.classList.add('sheet-behind');
+    requestAnimationFrame(() => {
+      backdrop.classList.add('open');
+      app?.classList.add('sheet-behind');
+    });
   });
   return close;
 }
 
-/** 전체 화면 이미지 뷰어 (핀치/더블탭 줌 + 닫기) */
+/** 전체 화면 이미지 뷰어 (핀치/더블탭 줌 + 부드러운 페이드/줌 전환) */
 export function openLightbox({ src, caption = '' }) {
   const root = document.getElementById('overlay-root');
   if (!root) return;
   let zoomed = false;
+  let closed = false;
   const img = el('img', {
     src,
     alt: caption || '이미지',
-    onClick: () => {
+    onClick: (e) => {
+      e.stopPropagation();
       zoomed = !zoomed;
       img.style.transform = zoomed ? 'scale(2)' : 'scale(1)';
     },
   });
-  const close = () => box.remove();
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    box.classList.remove('open');
+    setTimeout(() => box.remove(), 220);
+  };
   const box = el(
     'div',
-    { className: 'lightbox' },
+    { className: 'lightbox', onClick: close },
     el(
       'div',
-      { className: 'lightbox-top' },
+      { className: 'lightbox-top', onClick: (e) => e.stopPropagation() },
       el('button', { className: 'icon-btn', style: { color: '#fff' }, onClick: close }, icon('close')),
       el('div', { style: { fontSize: '14px', opacity: '0.85' }, text: caption }),
       el(
@@ -270,6 +288,7 @@ export function openLightbox({ src, caption = '' }) {
     el('div', { className: 'lightbox-stage' }, img)
   );
   root.appendChild(box);
+  requestAnimationFrame(() => requestAnimationFrame(() => box.classList.add('open')));
 }
 
 /** Web Audio API로 알림음 생성 (chime | pop | crystal | mute) */

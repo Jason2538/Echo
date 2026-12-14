@@ -88,6 +88,16 @@ export async function kvSet(key, value) {
   }
 }
 
+/** 동기식 로컬 캐시 즉시 조회 (콜드 스타트 0ms 화면 복원용) */
+export function kvGetSync(key, fallback = null) {
+  try {
+    const raw = localStorage.getItem(`${LS_PREFIX}${key}`);
+    return raw !== null ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 /** 키-값 조회 */
 export async function kvGet(key, fallback = null) {
   try {
@@ -102,12 +112,7 @@ export async function kvGet(key, fallback = null) {
   } catch {
     // fallback
   }
-  try {
-    const raw = localStorage.getItem(`${LS_PREFIX}${key}`);
-    return raw !== null ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
+  return kvGetSync(key, fallback);
 }
 
 /** 키-값 삭제 */
@@ -157,9 +162,7 @@ export async function clearMessageCaches() {
   } catch {}
 }
 
-/** 기본 앱 설정 로드 */
-export async function loadPrefs() {
-  const saved = await kvGet('prefs', null);
+function normalizeLoadedPrefs(saved) {
   const merged = {
     ...DEFAULT_PREFS,
     ...(saved || {}),
@@ -172,6 +175,17 @@ export async function loadPrefs() {
     }
   }
   return merged;
+}
+
+/** 동기식 설정 즉시 로드 (초기 프레임 깜빡임 방지) */
+export function loadPrefsSync() {
+  return normalizeLoadedPrefs(kvGetSync('prefs', null));
+}
+
+/** 기본 앱 설정 로드 */
+export async function loadPrefs() {
+  const saved = await kvGet('prefs', null);
+  return normalizeLoadedPrefs(saved);
 }
 
 /** 앱 설정 저장 및 DOM 적용 */

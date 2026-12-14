@@ -156,10 +156,12 @@ export function renderDiscordChat({
   };
 
   const renderMessages = (forceScrollBottom = false) => {
+    const wasInitialized = hasInitialRendered;
     const shouldStick = forceScrollBottom || isNearBottom();
     const prevScrollTop = msgList.scrollTop;
     const timeFmt = currentPrefs.timeFormat || '12h';
     const allowLargeEmoji = currentPrefs.largeEmoji !== false;
+    let hasBrandNew = false;
 
     msgList.innerHTML = '';
 
@@ -238,6 +240,7 @@ export function renderDiscordChat({
 
       const msgKey = getMsgKey(msg);
       const isBrandNew = hasInitialRendered && !seenMsgKeys.has(msgKey);
+      if (isBrandNew) hasBrandNew = true;
       seenMsgKeys.add(msgKey);
 
       const row = el('div', {
@@ -417,8 +420,13 @@ export function renderDiscordChat({
     hasInitialRendered = true;
 
     if (shouldStick) {
+      const useSmooth = wasInitialized && (hasBrandNew || forceScrollBottom) && !currentPrefs.reducedMotion;
       requestAnimationFrame(() => {
-        msgList.scrollTop = msgList.scrollHeight;
+        if (useSmooth && msgList.scrollTo) {
+          msgList.scrollTo({ top: msgList.scrollHeight, behavior: 'smooth' });
+        } else {
+          msgList.scrollTop = msgList.scrollHeight;
+        }
       });
     } else {
       msgList.scrollTop = prevScrollTop;

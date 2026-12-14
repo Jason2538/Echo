@@ -91,14 +91,14 @@ export function openExpandedSettingsModal({
   let close = () => {};
   const rootWrap = el('div', {});
   const tabBar = el('div', { className: 'settings-tabs' });
-  const bodyWrap = el('div', {});
+  const bodyWrap = el('div', { className: 'settings-tab-body' });
   rootWrap.append(tabBar, bodyWrap);
 
   const updatePref = async (partial, opts = {}) => {
     const next = await savePrefs(partial);
     syncPrefsToSw(next);
     if (onPrefsUpdated) onPrefsUpdated(next, opts);
-    renderTabBody();
+    renderTabBody(false);
     return next;
   };
 
@@ -114,19 +114,25 @@ export function openExpandedSettingsModal({
           className: `settings-tab-btn ${activeTab === t.id ? 'active' : ''}`,
           text: t.label,
           onClick: () => {
+            if (activeTab === t.id) return;
             activeTab = t.id;
             lastActiveTab = t.id;
             renderTabs();
-            renderTabBody();
+            renderTabBody(true);
           },
         })
       );
     });
   };
 
-  const renderTabBody = () => {
+  const renderTabBody = (animate = false) => {
     const prefs = getPrefs();
     bodyWrap.innerHTML = '';
+    if (animate) {
+      bodyWrap.classList.remove('tab-enter');
+      void bodyWrap.offsetWidth;
+      bodyWrap.classList.add('tab-enter');
+    }
 
     if (activeTab === 'profile') {
       const nameInput = el('input', {
@@ -474,6 +480,9 @@ export function openExpandedSettingsModal({
         const swChip = d.swActive
           ? el('span', { className: 'status-chip ok', text: '서비스워커: 활성' })
           : el('span', { className: 'status-chip warn', text: '서비스워커: 대기' });
+        const subChip = d.hasPushSubscription
+          ? el('span', { className: 'status-chip ok', text: '앱 종료 수신: 준비됨' })
+          : el('span', { className: 'status-chip warn', text: '구독 재연결 필요' });
         const tokenChip = d.tokenRegistered
           ? el('span', { className: 'status-chip ok', text: `기기 등록됨 (${d.platform})` })
           : el('span', { className: 'status-chip warn', text: '기기 미등록' });
@@ -484,7 +493,7 @@ export function openExpandedSettingsModal({
           : el('span', { className: 'status-chip warn', text: '서버 응답 지연' });
 
         diagBox.append(
-          el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } }, permChip, swChip, tokenChip, serverPushChip),
+          el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } }, permChip, swChip, subChip, tokenChip, serverPushChip),
           d.lastPushError
             ? el('div', {
                 style: { fontSize: '12.5px', color: 'var(--danger)', lineHeight: '1.45' },
@@ -494,13 +503,13 @@ export function openExpandedSettingsModal({
           d.iosNeedsInstall
             ? el('div', {
                 style: { fontSize: '12.5px', color: 'var(--warning)', lineHeight: '1.45' },
-                text: '⚠️ 아이폰·아이패드에서는 Safari 하단 [공유] → [홈 화면에 추가]로 설치한 아이콘에서 실행해야 백그라운드 알림이 작동합니다.',
+                text: '⚠️ 아이폰·아이패드에서는 Safari 하단 [공유] → [홈 화면에 추가]로 설치한 아이콘에서 실행해야 앱을 닫아도 알림이 도착합니다.',
               })
             : el('div', {
-                style: { fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: '1.45' },
-                text: d.tokenRegistered
-                  ? '앱을 닫거나 화면을 잠가도 새 메시지가 스마트폰·태블릿 알림으로 도착합니다. (도착하지 않으면 관리자 탭에서 통합 Code.gs를 1회 반영해 주세요.)'
-                  : '아래 "백그라운드 푸시 알림" 스위치를 켜거나 "이 기기 푸시 토큰 강제 재등록" 버튼을 눌러 활성화해 주세요.',
+                style: { fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: '1.5' },
+                text: d.tokenRegistered && d.hasPushSubscription
+                  ? '앱을 완전히 닫거나 화면을 잠가도 OS 푸시 서비스가 Echo를 깨워 즉시 알림을 띄웁니다. (안드로이드/삼성 기기는 설정 → 앱 → Echo/Chrome → 배터리 "제한 없음"으로 두면 절전 중에도 누락되지 않습니다.)'
+                  : '아래 "백그라운드 푸시 알림" 스위치를 켜거나 "이 기기 푸시 토큰 강제 재등록" 버튼을 눌러 앱 종료 상태 알림을 활성화해 주세요.',
               })
         );
       });
@@ -689,13 +698,34 @@ export function openExpandedSettingsModal({
                 type: 'button',
                 className: 'list-row pressable',
                 onClick: async () => {
+                  showToast('5초 뒤 서버 FCM 알림이 발송됩니다! 지금 Echo 앱을 완전히 닫아 보세요.', 4500);
+                  const r = await callApi('testPush', { delaySec: 5 }, { retries: 0, keepalive: true, timeoutMs: 25000 });
+                  if (document.visibilityState === 'visible') {
+                    if (r.ok) showToast(`종료 상태 FCM 푸시 발송 완료 (${r.data?.sent ?? 1}대)`);
+                    else showToast(r.error?.message || '테스트 푸시 실패');
+                  }
+                },
+              },
+              el(
+                'div',
+                { className: 'list-row-main' },
+                el('div', { className: 'list-row-title', text: '5초 뒤 서버 FCM 푸시 테스트 (앱 완전히 닫고 확인)' }),
+                el('div', { className: 'list-row-sub', text: '누른 직후 앱을 완전히 꺼도 Google FCM 서버가 기기를 깨워 알림을 보냅니다' })
+              )
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'list-row pressable',
+                onClick: async () => {
                   const ok = await sendDelayedLocalTest(5000);
                   if (ok) {
                     showToast('5초 뒤 알림이 울립니다! 지금 홈 화면으로 나가거나 화면을 잠가 보세요.', 4000);
                   }
                 },
               },
-              el('div', { className: 'list-row-main', text: '5초 뒤 백그라운드 알림 테스트 (화면 잠금 확인용)' })
+              el('div', { className: 'list-row-main', text: '5초 뒤 로컬 백그라운드 알림 테스트 (화면 잠금 확인용)' })
             )
           )
         )

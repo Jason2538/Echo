@@ -65,6 +65,12 @@
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
+  animation: badgePop 220ms var(--ease-bounce) both;
+}
+
+@keyframes badgePop {
+  from { transform: scale(0.65); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
 }
 
 /* 스위치 토글 */
@@ -109,6 +115,11 @@
   font-size: 13px;
   font-weight: 600;
   color: var(--text-secondary);
+  transition: background-color 180ms ease, color 180ms ease, transform 150ms var(--ease-spring);
+}
+
+.segmented button:active {
+  transform: scale(0.96);
 }
 
 .segmented button.active {
@@ -121,9 +132,11 @@
   position: fixed;
   inset: 0;
   z-index: 90;
-  background: rgba(0, 0, 0, 0.62);
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   opacity: 0;
-  transition: opacity 200ms ease;
+  transition: opacity 240ms var(--ease-spring);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -140,14 +153,19 @@
   border-radius: var(--radius-md);
   border: 1px solid var(--separator);
   box-shadow: var(--shadow-lg);
-  transform: scale(0.95);
-  transition: transform 200ms var(--ease-spring);
+  transform: translate3d(0, 18px, 0) scale(0.96);
+  opacity: 0;
+  will-change: transform, opacity;
+  transition: transform 300ms var(--ease-spring), opacity 220ms ease;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-.sheet-backdrop.open .sheet-panel { transform: scale(1); }
+.sheet-backdrop.open .sheet-panel {
+  transform: translate3d(0, 0, 0) scale(1);
+  opacity: 1;
+}
 
 .sheet-header {
   display: flex;
@@ -198,7 +216,11 @@
 }
 
 .list-row:last-child { border-bottom: none; }
+.list-row.pressable {
+  transition: background-color 140ms ease, transform 140ms var(--ease-spring);
+}
 .list-row.pressable:hover { background: var(--bg-hover); }
+.list-row.pressable:active { transform: scale(0.988); }
 .list-row-main { flex: 1; min-width: 0; }
 .list-row-title { font-size: 14.5px; font-weight: 600; color: var(--text-strong); }
 .list-row-sub { font-size: 12.5px; color: var(--text-secondary); }
@@ -239,13 +261,20 @@
   padding: 12px 14px;
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--accent);
   box-shadow: var(--shadow-md);
-  transform: translateY(-140%);
-  transition: transform 280ms var(--ease-spring);
+  opacity: 0;
+  transform: translate3d(0, -135%, 0) scale(0.96);
+  will-change: transform, opacity;
+  transition: transform 320ms var(--ease-spring), opacity 220ms ease;
 }
 
-.inapp-banner.show { transform: translateY(0); }
+.inapp-banner.show {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
 
 /* 컨텍스트 메뉴 */
 .context-backdrop {
@@ -319,11 +348,17 @@
   position: fixed;
   inset: 0;
   z-index: 120;
-  background: rgba(0, 0, 0, 0.9);
+  background: rgba(0, 0, 0, 0.92);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   display: flex;
   flex-direction: column;
   color: #FFFFFF;
+  opacity: 0;
+  transition: opacity 220ms ease;
 }
+
+.lightbox.open { opacity: 1; }
 
 .lightbox-top {
   display: flex;
@@ -344,7 +379,12 @@
   max-width: 100%;
   max-height: 100%;
   border-radius: var(--radius-sm);
-  transition: transform 180ms var(--ease-spring);
+  transform: scale(0.93);
+  transition: transform 240ms var(--ease-spring);
+}
+
+.lightbox.open .lightbox-stage img {
+  transform: scale(1);
 }
 
 .storage-bar {
@@ -358,6 +398,7 @@
 .storage-bar-fill {
   height: 100%;
   background: linear-gradient(90deg, var(--accent), #23A55A);
+  transition: width 420ms var(--ease-spring);
 }
 
 /* 확장 사용자 설정 모달 전용 */
@@ -385,12 +426,31 @@
   font-weight: 600;
   color: var(--text-secondary);
   background: var(--bg-tertiary);
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 180ms ease, color 180ms ease, transform 150ms var(--ease-spring);
+}
+
+.settings-tab-btn:active {
+  transform: scale(0.95);
 }
 
 .settings-tab-btn.active {
   background: var(--accent);
   color: #FFFFFF;
+}
+
+.settings-tab-body.tab-enter {
+  animation: settingsTabIn 220ms var(--ease-spring) both;
+}
+
+@keyframes settingsTabIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
 }
 
 .accent-swatches {

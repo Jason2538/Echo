@@ -374,10 +374,12 @@ function buildAppleChatRoom({
   };
 
   const renderMessages = (forceBottom = false) => {
+    const wasInitialized = hasInitialRendered;
     const shouldStick = forceBottom || isNearBottom();
     const prevScrollTop = msgList.scrollTop;
     const timeFmt = currentPrefs.timeFormat || '12h';
     const allowLargeEmoji = currentPrefs.largeEmoji !== false;
+    let hasBrandNew = false;
 
     msgList.innerHTML = '';
     let lastDate = '';
@@ -436,6 +438,7 @@ function buildAppleChatRoom({
 
       const msgKey = getMsgKey(msg);
       const isBrandNew = hasInitialRendered && !seenMsgKeys.has(msgKey);
+      if (isBrandNew) hasBrandNew = true;
       seenMsgKeys.add(msgKey);
 
       const unread = calcUnread(msg);
@@ -504,8 +507,13 @@ function buildAppleChatRoom({
     hasInitialRendered = true;
 
     if (shouldStick) {
+      const useSmooth = wasInitialized && (hasBrandNew || forceBottom) && !currentPrefs.reducedMotion;
       requestAnimationFrame(() => {
-        msgList.scrollTop = msgList.scrollHeight;
+        if (useSmooth && msgList.scrollTo) {
+          msgList.scrollTo({ top: msgList.scrollHeight, behavior: 'smooth' });
+        } else {
+          msgList.scrollTop = msgList.scrollHeight;
+        }
       });
     } else {
       msgList.scrollTop = prevScrollTop;

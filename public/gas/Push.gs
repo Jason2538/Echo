@@ -47,18 +47,28 @@ function handleUnregisterPushToken(userId, p) {
   return okResponse({ unregistered: true });
 }
 
-/** 테스트 알림 발송 */
-function handleTestPush(userId) {
+/** 테스트 알림 발송 (delaySec: 0~10초 지연 후 발송 → 앱 완전히 닫고 실제 서버 FCM 도착 확인용) */
+function handleTestPush(userId, p) {
+  if (!getProp('FCM_SA_JSON')) {
+    return errResponse('FCM_NOT_CONFIGURED', 'Apps Script 속성에 FCM_SA_JSON이 설정되지 않았습니다.');
+  }
   var tokens = getTokensForUsers([userId]);
   if (tokens.length === 0) {
     return errResponse('NO_PUSH_TOKEN', '등록된 푸시 알림 기기가 없습니다. 먼저 알림을 켜 주세요.');
   }
+  var delaySec = Math.max(0, Math.min(10, Number((p && p.delaySec) || 0)));
+  if (delaySec > 0) {
+    Utilities.sleep(Math.round(delaySec * 1000));
+  }
   var sent = dispatchFcmBatch(tokens, {
-    title: 'Echo 테스트 알림',
-    body: '앱이 꺼져 있어도 이렇게 즉시 알림이 도착합니다!',
+    title: delaySec > 0 ? 'Echo 종료 상태 푸시 테스트' : 'Echo 테스트 알림',
+    body:
+      delaySec > 0
+        ? '앱을 완전히 닫은 상태에서도 서버 FCM 알림이 정상 도착했습니다!'
+        : '앱이 꺼져 있어도 이렇게 즉시 알림이 도착합니다!',
     roomId: '',
   });
-  return okResponse({ sent: sent, total: tokens.length });
+  return okResponse({ sent: sent, total: tokens.length, delaySec: delaySec });
 }
 
 /** 방 메시지 저장 후 수신 대상자에게 병렬 푸시 + 실시간 메시지 데이터 발송 */

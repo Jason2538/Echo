@@ -5,7 +5,7 @@
  * - 백그라운드 전환 시 sendBeacon으로 서버 viewing 상태를 즉시 해제해 모바일 푸시 누락을 방지합니다.
  */
 import { CONFIG } from '../config.js';
-import { kvGet, kvSet, kvDel } from './store.js';
+import { kvGet, kvGetSync, kvSet, kvDel } from './store.js';
 
 let cachedToken = null;
 let customGasUrlOverride = '';
@@ -32,7 +32,8 @@ const SESSION_TOKEN_KEY = `echo_session_token_${(
   (typeof location !== 'undefined' ? location.pathname.replace(/\/[^/]*$/, '') : '') || 'root'
 ).replace(/[^a-zA-Z0-9]/g, '_')}`;
 
-export async function getToken() {
+/** 동기식 세션 토큰 즉시 조회 (알림 클릭 콜드 스타트 0ms 복원용) */
+export function getTokenSync() {
   if (cachedToken) return cachedToken;
   try {
     const s = sessionStorage.getItem(SESSION_TOKEN_KEY);
@@ -41,6 +42,17 @@ export async function getToken() {
       return cachedToken;
     }
   } catch {}
+  const fromLs = kvGetSync('session_token', null);
+  if (fromLs) {
+    cachedToken = fromLs;
+    return cachedToken;
+  }
+  return null;
+}
+
+export async function getToken() {
+  const syncTok = getTokenSync();
+  if (syncTok) return syncTok;
   cachedToken = await kvGet('session_token', null);
   return cachedToken;
 }
@@ -149,7 +161,8 @@ export async function callApi(action, params = {}, opts = {}) {
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: payload,
         redirect: 'follow',
-        signal: ctrl?.signal,
+        keepalive: Boolean(opts.keepalive),
+        signal: opts.keepalive ? undefined : ctrl?.signal,
       });
       if (timer) clearTimeout(timer);
       if (extSignal && ctrl) extSignal.removeEventListener('abort', onExtAbort);

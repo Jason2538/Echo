@@ -113,14 +113,15 @@
     inset: 0;
     z-index: 50;
     background: var(--apple-bg);
-    transform: translateX(100%);
+    transform: translate3d(100%, 0, 0);
+    will-change: transform;
     transition: transform 320ms var(--apple-spring);
     display: flex;
     flex-direction: column;
     overflow: hidden;
   }
   .apple-detail-pane.open {
-    transform: translateX(0);
+    transform: translate3d(0, 0, 0);
     box-shadow: -10px 0 30px rgba(0, 0, 0, 0.16);
   }
 }
@@ -198,12 +199,16 @@
   padding: 11px 16px;
   text-align: left;
   position: relative;
-  transition: background-color 140ms ease;
+  transition: background-color 140ms ease, transform 150ms var(--apple-spring);
 }
 
 .apple-room-cell:hover,
 .apple-room-cell.active {
   background: var(--apple-input);
+}
+
+.apple-room-cell:active {
+  transform: scale(0.985);
 }
 
 .apple-room-cell + .apple-room-cell::before {
@@ -270,6 +275,11 @@
   font-size: 11px;
   font-weight: 500;
   color: var(--apple-sub);
+  transition: color 160ms ease, transform 140ms var(--apple-spring);
+}
+
+.apple-tab-btn:active {
+  transform: scale(0.92);
 }
 
 .apple-tab-btn.active {
@@ -300,10 +310,11 @@
   align-items: flex-end;
   gap: 7px;
   margin-top: 3px;
+  contain: layout style;
 }
 
 .apple-msg-row.msg-enter {
-  animation: appleBubblePop 200ms var(--apple-spring) both;
+  animation: appleBubblePop 260ms var(--apple-spring) both;
 }
 
 .apple-msg-row.is-pending .apple-bubble {
@@ -311,8 +322,8 @@
 }
 
 @keyframes appleBubblePop {
-  from { opacity: 0; transform: translateY(6px) scale(0.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.96); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 
 .apple-msg-row.group-start { margin-top: 12px; }
@@ -457,4 +468,8 @@
   transform: scale(1);
   opacity: 1;
   pointer-events: auto;
+}
+
+.apple-send-circle.ready:active {
+  transform: scale(0.88);
 }

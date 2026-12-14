@@ -121,11 +121,31 @@ export function syncPrefsToSw(prefs) {
   });
 }
 
-/** 서비스워커 등록 및 업데이트 감지 */
+/** 서비스워커 등록, 구버전 경쟁 FCM 워커 정리 및 업데이트 감지 */
 export async function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return null;
   try {
-    swReg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
+    // 구버전 firebase-messaging-sw.js 등 충돌하는 레거시 서비스워커 자동 정리
+    // (앱이 완전히 닫혀 있을 때 구버전 워커가 푸시를 가로채 누락되는 현상 방지)
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      const expectedScope = new URL('./', location.href).href;
+      for (const r of regs) {
+        const scriptUrl = r.active?.scriptURL || r.waiting?.scriptURL || r.installing?.scriptURL || '';
+        const isLegacyFcm =
+          scriptUrl.includes('firebase-messaging-sw.js') ||
+          r.scope.includes('firebase-cloud-messaging-push-scope');
+        const isOtherSameScope = r.scope === expectedScope && scriptUrl && !scriptUrl.endsWith('/sw.js');
+        if (isLegacyFcm || isOtherSameScope) {
+          await r.unregister().catch(() => {});
+        }
+      }
+    } catch {}
+
+    swReg = await navigator.serviceWorker.register('./sw.js', {
+      scope: './',
+      updateViaCache: 'none',
+    });
 
     swReg.addEventListener('updatefound', () => {
       const nw = swReg.installing;
@@ -145,7 +165,7 @@ export async function registerServiceWorker() {
       navigator.serviceWorker.addEventListener('message', (event) => {
         const data = event.data || {};
         if (data.type === 'OPEN_ROOM' && data.roomId && onOpenRoomCallback) {
-          onOpenRoomCallback(data.roomId);
+          onOpenRoomCallback(data.roomId, data.message || null);
         } else if (data.type === 'PUSH_RECEIVED') {
           if (onPushReceivedCallback) onPushReceivedCallback(data);
         } else if (data.type === 'PUSH_SUBSCRIPTION_CHANGED') {
@@ -157,6 +177,23 @@ export async function registerServiceWorker() {
     return swReg;
   } catch {
     return null;
+  }
+}
+
+/** 서비스워커가 백그라운드에서 받아 저장해 둔 최신 푸시 메시지를 즉시 회수 */
+export async function drainPendingPushMessages() {
+  if (typeof caches === 'undefined') return [];
+  try {
+    const cache = await caches.open('echo-push-inbox-v1');
+    const keyUrl = new URL('./__echo_push_inbox__.json', location.href).href;
+    const hit = (await cache.match(keyUrl)) || (await cache.match('./__echo_push_inbox__.json'));
+    if (!hit) return [];
+    const list = await hit.json().catch(() => []);
+    await cache.delete(keyUrl).catch(() => {});
+    await cache.delete('./__echo_push_inbox__.json').catch(() => {});
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
   }
 }
 
@@ -327,6 +364,50 @@ export async function ensurePushSynced({ silent = true } = {}) {
   return attachFcmAndRegisterToken({ silent });
 }
 
+let lastHealthCheckAt = 0;
+
+async function consumeResubscribeFlag() {
+  if (typeof caches === 'undefined') return false;
+  try {
+    const cache = await caches.open('echo-push-inbox-v1');
+    const keyUrl = new URL('./__echo_resub_needed__.json', location.href).href;
+    const hit = (await cache.match(keyUrl)) || (await cache.match('./__echo_resub_needed__.json'));
+    if (!hit) return false;
+    await cache.delete(keyUrl).catch(() => {});
+    await cache.delete('./__echo_resub_needed__.json').catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 앱 복귀 시 네이티브 Web Push 구독 상태 점검 (브라우저가 백그라운드에서 구독을 초기화했으면 즉시 자동 복구)
+ */
+export async function verifyPushSubscriptionHealth({ force = false } = {}) {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+    return { ok: false, reason: 'not_granted' };
+  }
+  const now = Date.now();
+  if (!force && now - lastHealthCheckAt < 180000) {
+    return { ok: true, skipped: true };
+  }
+  lastHealthCheckAt = now;
+  try {
+    const reg = swReg || (await navigator.serviceWorker?.getRegistration?.('./'));
+    const sub = await reg?.pushManager?.getSubscription?.();
+    const resubFlag = await consumeResubscribeFlag();
+    const meta = await kvGet('push_meta', null);
+    const stale = !meta?.fcmToken || now - Number(meta.registeredAt || 0) > 6 * 3600 * 1000;
+    if (!sub || resubFlag || stale) {
+      return attachFcmAndRegisterToken({ silent: true });
+    }
+    return { ok: true, healthy: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
 /**
  * 알림 권한 요청 + FCM 토큰 발급 및 서버 등록
  * (반드시 사용자 버튼 클릭 핸들러에서 호출 — iOS/iPadOS 필수 규칙)
@@ -401,14 +482,18 @@ export async function getPushDiagnostics() {
   const permission = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
   const meta = await kvGet('push_meta', null);
   let swActive = false;
+  let hasPushSubscription = false;
   try {
     const reg = swReg || (await navigator.serviceWorker?.getRegistration?.('./'));
     swActive = Boolean(reg?.active);
+    const sub = await reg?.pushManager?.getSubscription?.();
+    hasPushSubscription = Boolean(sub);
   } catch {}
   return {
     supported,
     permission,
     swActive,
+    hasPushSubscription,
     platform: detectPlatform(),
     isStandalone: isStandalonePwa(),
     iosNeedsInstall: isIosSafariNotInstalled(),

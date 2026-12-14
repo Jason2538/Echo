@@ -46,6 +46,13 @@ img, svg { display: block; max-width: 100%; }
   overflow: hidden;
   background: var(--bg-primary);
   overscroll-behavior: none;
+  transition: transform 280ms var(--ease-spring), border-radius 280ms var(--ease-spring);
+  will-change: transform;
+}
+
+#app.sheet-behind {
+  transform: scale(0.972);
+  border-radius: 14px;
 }
 
 /* 커스텀 스크롤바 (디스코드 스타일) */
@@ -76,12 +83,16 @@ img, svg { display: block; max-width: 100%; }
   min-height: 36px;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
-  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform 160ms var(--ease-spring);
 }
 
 .icon-btn:hover {
   background: var(--bg-hover);
   color: var(--text-strong);
+}
+
+.icon-btn:active {
+  transform: scale(0.91);
 }
 
 .icon-btn.active {
@@ -100,9 +111,10 @@ img, svg { display: block; max-width: 100%; }
   border-radius: var(--radius-sm);
   font-weight: 600;
   font-size: 14px;
-  transition: background-color var(--dur-fast) ease, opacity var(--dur-fast) ease;
+  transition: background-color var(--dur-fast) ease, opacity var(--dur-fast) ease, transform 160ms var(--ease-spring);
 }
 
+.btn:active { transform: scale(0.97); }
 .btn:disabled { opacity: 0.45; pointer-events: none; }
 .btn-primary { background: var(--accent); color: #FFFFFF; }
 .btn-primary:hover { background: var(--accent-hover); }
@@ -120,9 +132,13 @@ img, svg { display: block; max-width: 100%; }
   color: var(--text-strong);
   border: 1px solid var(--separator);
   font-size: 14px;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
-.input-pill:focus { border-color: var(--accent); }
+.input-pill:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
 .input-pill::placeholder { color: var(--text-muted); }
 
 @media (prefers-reduced-motion: reduce) {

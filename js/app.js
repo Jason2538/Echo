@@ -5,9 +5,9 @@
  * - SyncEngine v2 + 푸시 수신 즉시 동기화(syncNow) + 낙관적 전송 중복 제거
  * - 앱 시작/로그인 시 백그라운드 푸시 토큰 자동 동기화 및 서비스워커 상태 공유
  */
-import { callApi, getToken, setToken, setCustomGasUrl, onConnectionChange } from './api.js';
+import { callApi, getToken, getTokenSync, setToken, setCustomGasUrl, onConnectionChange } from './api.js';
 import { SyncEngine } from './sync.js';
-import { loadPrefs, savePrefs, applyPrefsToDom, kvGet, kvSet } from './store.js';
+import { loadPrefs, loadPrefsSync, savePrefs, applyPrefsToDom, kvGet, kvGetSync, kvSet, kvDel } from './store.js';
 import {
   el,
   icon,
@@ -25,7 +25,9 @@ import { renderAppleApp } from './apple-ui.js';
 import { openExpandedSettingsModal } from './settings-modal.js';
 import {
   registerServiceWorker,
+  drainPendingPushMessages,
   ensurePushSynced,
+  verifyPushSubscriptionHealth,
   requestNotificationPermission,
   updateAppBadge,
   setNotificationRoomHandler,
@@ -126,9 +128,22 @@ if (realtimeChannel) {
   };
 }
 
+const hydratedRoomsFromCache = new Set();
+
+/** 방별 로컬 메시지 캐시를 0ms 동기 복원 (푸시 메시지가 먼저 들어와도 기존 50개 캐시 보존!) */
+function hydrateRoomCacheSync(roomId) {
+  if (!roomId || hydratedRoomsFromCache.has(roomId)) return;
+  hydratedRoomsFromCache.add(roomId);
+  const syncCached = kvGetSync(`msgs_${roomId}`, null);
+  if (Array.isArray(syncCached) && syncCached.length > 0) {
+    mergeRoomMessages(roomId, normalizeMessages(syncCached));
+  }
+}
+
 /** FCM 푸시 또는 동일 기기 탭에서 도착한 메시지를 폴링 대기 없이 즉시 화면에 반영 */
 function injectInstantMessage(roomId, rawMsg, { fromPush = false } = {}) {
   if (!roomId || !rawMsg) return false;
+  hydrateRoomCacheSync(roomId);
   const normalized = normalizeMessages([rawMsg])[0];
   const { addedOrUpdated, maxSeq } = mergeRoomMessages(roomId, [normalized]);
 
@@ -162,6 +177,51 @@ function injectInstantMessage(roomId, rawMsg, { fromPush = false } = {}) {
     syncEngine.syncNow(false);
   }
   return addedOrUpdated;
+}
+
+/** 로그인/방/친구 스냅샷 로컬 저장 (알림 클릭 콜드 스타트 0초 복원용) */
+function saveAppSnapshot() {
+  if (!state.me) return;
+  kvSet('app_snapshot', {
+    me: state.me,
+    rooms: state.rooms.slice(0, 60),
+    friends: state.friends.slice(0, 120),
+    savedAt: Date.now(),
+  });
+}
+
+/** 서비스워커 인박스에 쌓인 백그라운드 푸시 메시지를 0ms에 가깝게 회수해 화면에 즉시 반영 */
+async function drainAndApplyPushInbox({ triggerSync = false } = {}) {
+  const pending = await drainPendingPushMessages();
+  if (!pending.length) return 0;
+  let count = 0;
+  for (const pm of pending) {
+    if (pm?.roomId) {
+      if (injectInstantMessage(pm.roomId, pm, { fromPush: false })) count += 1;
+    }
+  }
+  if (triggerSync && syncEngine) {
+    syncEngine.syncNow(false);
+  }
+  return count;
+}
+
+/** 알림 클릭(OPEN_ROOM) 시 해당 방 + 알림 메시지를 즉시 표시 */
+async function openRoomFromNotification(roomId, pushMessage = null) {
+  if (!roomId || !state.me) return;
+  if (pushMessage && pushMessage.roomId === roomId) {
+    injectInstantMessage(roomId, pushMessage, { fromPush: false });
+  }
+  // 방이 캐시에 있으면 0ms 즉시 열기, 없으면 서버 방 목록 로드 후 열기
+  if (state.rooms.some((r) => r.roomId === roomId)) {
+    selectRoom(roomId, true, false, pushMessage);
+  } else {
+    await loadInitialData({ background: false });
+    if (state.rooms.some((r) => r.roomId === roomId)) {
+      selectRoom(roomId, true, false, pushMessage);
+    }
+  }
+  drainAndApplyPushInbox({ triggerSync: false });
 }
 
 /** 알림 권한이 이미 허용되어 있으면 자동으로 백그라운드 FCM 토큰 동기화 */
@@ -269,13 +329,15 @@ function patchDiscordSidebarOnly() {
   mountedSidebarNodes.tabbar = newTabbar;
 }
 
-/** 메시지 목록 병합 + 낙관적 임시 메시지 중복 제거 (seq & clientMsgId 기준) */
+/** 메시지 목록 병합 + 낙관적/알림미리보기 임시 메시지 중복 제거 (seq & clientMsgId & 텍스트 매칭) */
 function mergeRoomMessages(roomId, incoming) {
   const list = state.messagesByRoom[roomId] || (state.messagesByRoom[roomId] = []);
   let addedOrUpdated = false;
   let maxSeq = list.reduce((mx, m) => Math.max(mx, Number(m.seq || 0)), 0);
 
   for (const m of incoming) {
+    if (!m) continue;
+    const isConfirmed = Number(m.seq || 0) > 0 && !m._fromNotification;
     const bySeqIdx = m.seq ? list.findIndex((x) => x.seq === m.seq) : -1;
     const byClientIdx = m.clientMsgId
       ? list.findIndex((x) => x.clientMsgId && x.clientMsgId === m.clientMsgId)
@@ -284,20 +346,53 @@ function mergeRoomMessages(roomId, incoming) {
     if (bySeqIdx !== -1) {
       // 기존 메시지 수정/삭제/반응 반영
       const prevStr = JSON.stringify(list[bySeqIdx]);
-      Object.assign(list[bySeqIdx], m, { _pending: false, _failed: false });
+      Object.assign(list[bySeqIdx], m, { _pending: false, _failed: false, _fromNotification: false });
       if (JSON.stringify(list[bySeqIdx]) !== prevStr) addedOrUpdated = true;
     } else if (byClientIdx !== -1) {
-      // 낙관적 전송 메시지가 sync로 먼저 돌아온 경우 중복 추가 대신 제자리 치환!
-      Object.assign(list[byClientIdx], m, { _pending: false, _failed: false });
+      // 낙관적 전송 / 알림 미리보기 메시지가 서버 확정본으로 돌아온 경우 제자리 치환
+      Object.assign(list[byClientIdx], m, { _pending: false, _failed: false, _fromNotification: false });
       addedOrUpdated = true;
+    } else if (m._fromNotification) {
+      // 이미 동일 내용의 확정 메시지가 최근에 들어와 있다면 임시 알림 미리보기 중복 추가 생략
+      const mText = String(m.text || '').trim();
+      const dupConfirmed = list.some(
+        (x) =>
+          !x._fromNotification &&
+          String(x.text || '').trim() === mText &&
+          Math.abs(Number(x.createdAt || 0) - Number(m.createdAt || 0)) < 180000
+      );
+      const dupNotif = list.some(
+        (x) =>
+          x._fromNotification &&
+          String(x.text || '').trim() === mText &&
+          Math.abs(Number(x.createdAt || 0) - Number(m.createdAt || 0)) < 30000
+      );
+      if (!dupConfirmed && !dupNotif) {
+        list.push(m);
+        addedOrUpdated = true;
+      }
     } else {
-      list.push(m);
+      // 서버 확정 메시지 도착 시 매칭되는 _fromNotification 임시 항목을 제자리 교체
+      const mText = String(m.text || '').trim();
+      const notifIdx = isConfirmed
+        ? list.findIndex(
+            (x) =>
+              x._fromNotification &&
+              (String(x.text || '').trim() === mText ||
+                Math.abs(Number(x.createdAt || 0) - Number(m.createdAt || 0)) < 60000)
+          )
+        : -1;
+      if (notifIdx !== -1) {
+        Object.assign(list[notifIdx], m, { _pending: false, _failed: false, _fromNotification: false });
+      } else {
+        list.push(m);
+      }
       addedOrUpdated = true;
     }
     if (Number(m.seq || 0) > maxSeq) maxSeq = Number(m.seq);
   }
 
-  // seq 기준 정렬 (임시 전송 중인 메시지는 맨 뒤 유지)
+  // seq 기준 정렬 (임시 전송/알림 미리보기 메시지는 맨 뒤 유지)
   list.sort((a, b) => {
     const sa = Number(a.seq || 0);
     const sb = Number(b.seq || 0);
@@ -311,7 +406,7 @@ function mergeRoomMessages(roomId, incoming) {
 }
 
 /** 서버에서 초기 데이터 로드 (방 목록, 친구 목록, 저장 공간) */
-async function loadInitialData() {
+async function loadInitialData({ background = false } = {}) {
   const [roomsRes, friendsRes, storageRes] = await Promise.all([
     callApi('listRooms'),
     callApi('listFriends'),
@@ -336,12 +431,18 @@ async function loadInitialData() {
     state.storage = storageRes.data;
   }
 
+  saveAppSnapshot();
+
   // URL 해시에 #room/<id>가 있으면 알림 탭 진입 처리
   const hashMatch = window.location.hash.match(/^#room\/(.+)$/);
   if (hashMatch) {
     const targetId = decodeURIComponent(hashMatch[1]);
     if (state.rooms.some((r) => r.roomId === targetId)) {
-      await selectRoom(targetId, true);
+      if (!background || activeRoomId !== targetId) {
+        await selectRoom(targetId, true);
+      } else {
+        patchDiscordSidebarOnly();
+      }
       return;
     }
   }
@@ -352,11 +453,16 @@ async function loadInitialData() {
     return;
   }
 
+  if (background && activeRoomId && (mountedChatApi || mountedAppleApi)) {
+    patchDiscordSidebarOnly();
+    return;
+  }
+
   render();
 }
 
-/** 방 선택 + 히스토리 로드 + SyncEngine 대상 전환 */
-async function selectRoom(roomId, closeMobileNav = true, forceFullRender = false) {
+/** 방 선택 + 즉시 로컬 캐시/알림 메시지 렌더링 + 백그라운드 히스토리 동기화 */
+async function selectRoom(roomId, closeMobileNav = true, forceFullRender = false, initialPushMsg = null) {
   const room = state.rooms.find((r) => r.roomId === roomId);
   if (!room) return;
 
@@ -368,44 +474,80 @@ async function selectRoom(roomId, closeMobileNav = true, forceFullRender = false
 
   notifySwActiveRoom(roomId, document.visibilityState === 'visible');
 
-  // IndexedDB 캐시된 메시지 먼저 표시 (오프라인 지원)
-  const cached = await kvGet(`msgs_${roomId}`, null);
-  if (cached && !state.messagesByRoom[roomId]) {
-    state.messagesByRoom[roomId] = normalizeMessages(cached);
+  // 1) 동기식 localStorage 캐시에서 0ms 만에 이전 대화 즉시 복원!
+  hydrateRoomCacheSync(roomId);
+
+  // 2) 알림 클릭 시 전달된 최신 메시지를 네트워크 기다리지 않고 즉시 합침!
+  if (initialPushMsg && initialPushMsg.roomId === roomId) {
+    mergeRoomMessages(roomId, normalizeMessages([initialPushMsg]));
   }
 
-  // 다른 방으로 전환할 때만 전체 렌더 (같은 방 리프레시면 키보드 유지!)
-  if (!isSameRoom || forceFullRender || !patchActiveRoomMessages(roomId, false)) {
+  // 3) 0ms 즉시 렌더링 (다른 방으로 전환할 때만 전체 렌더, 같은 방이면 키보드 유지!)
+  if (!isSameRoom || forceFullRender || !patchActiveRoomMessages(roomId, true)) {
     render();
   }
 
+  // 이미 로컬 캐시에 메시지가 있다면 syncEngine도 즉시 해당 방으로 전환해 빠른 증분 동기화 병행
+  const preList = state.messagesByRoom[roomId] || [];
+  const preMaxSeq = preList.reduce((mx, m) => Math.max(mx, Number(m.seq || 0)), 0);
+  if (syncEngine && preMaxSeq > 0) {
+    syncEngine.setOpenRoom(roomId, preMaxSeq, 0);
+  }
+
+  // IndexedDB에만 남아있는 캐시 보조 복원 (localStorage 비었을 때만)
+  if (preList.length === 0) {
+    const idbCached = await kvGet(`msgs_${roomId}`, null);
+    if (activeRoomId !== roomId) return;
+    if (Array.isArray(idbCached) && idbCached.length > 0) {
+      mergeRoomMessages(roomId, normalizeMessages(idbCached));
+      if (!patchActiveRoomMessages(roomId, true)) render();
+    }
+  }
+
+  // 4) 백그라운드에서 서버 최신 히스토리 확인 및 병합
   const hist = await callApi('history', { roomId, limit: 50 });
   if (hist.ok && hist.data?.messages) {
     // 사용자가 history 대기 중 다른 방으로 이미 이동했다면 무시
     if (activeRoomId !== roomId) return;
 
     const normalizedHist = normalizeMessages(hist.data.messages);
-    // 아직 전송 중인 임시 메시지가 있다면 보존하면서 서버 히스토리 병합
-    const pendingMsgs = (state.messagesByRoom[roomId] || []).filter((m) => m._pending);
-    state.messagesByRoom[roomId] = [...normalizedHist];
-    if (pendingMsgs.length > 0) {
-      for (const pm of pendingMsgs) {
-        if (!state.messagesByRoom[roomId].some((x) => x.clientMsgId && x.clientMsgId === pm.clientMsgId)) {
-          state.messagesByRoom[roomId].push(pm);
-        }
+    const histMaxSeq = normalizedHist[normalizedHist.length - 1]?.seq || 0;
+    const histLastTime = normalizedHist[normalizedHist.length - 1]?.createdAt || 0;
+
+    // 전송 중인 임시 메시지 & 히스토리보다 최신인 알림 메시지만 보존하면서 확정 목록 구성
+    const prevList = state.messagesByRoom[roomId] || [];
+    const preserved = prevList.filter((m) => {
+      if (m._pending) {
+        return !normalizedHist.some((x) => x.clientMsgId && x.clientMsgId === m.clientMsgId);
       }
-    }
+      if (m._fromNotification) {
+        const matched = normalizedHist.some(
+          (x) =>
+            (m.clientMsgId && x.clientMsgId === m.clientMsgId) ||
+            (String(x.text || '').trim() === String(m.text || '').trim() &&
+              Math.abs(Number(x.createdAt || 0) - Number(m.createdAt || 0)) < 180000)
+        );
+        // 히스토리에 이미 포함됐거나, 히스토리 최신 시각이 알림 시각 이후면 임시 스텁 제거
+        return !matched && Number(m.createdAt || 0) > histLastTime + 2000;
+      }
+      // push로 이미 seq가 더 큰 최신 메시지가 들어왔으면 유지
+      return Number(m.seq || 0) > histMaxSeq;
+    });
 
-    await kvSet(`msgs_${roomId}`, normalizedHist.slice(-50));
-    const maxSeq = normalizedHist[normalizedHist.length - 1]?.seq || 0;
+    state.messagesByRoom[roomId] = [...normalizedHist, ...preserved];
+    const finalMaxSeq = Math.max(
+      histMaxSeq,
+      ...preserved.map((m) => Number(m.seq || 0))
+    );
+
+    kvSet(`msgs_${roomId}`, normalizedHist.slice(-50));
     if (syncEngine) {
-      syncEngine.setOpenRoom(roomId, maxSeq, hist.data.roomVer || 0);
+      syncEngine.setOpenRoom(roomId, finalMaxSeq, hist.data.roomVer || 0);
     }
-    scheduleMarkRead(roomId, maxSeq);
+    scheduleMarkRead(roomId, finalMaxSeq);
 
-    // 핵심 수정: history 응답 도착 시 전체 DOM을 날리지 않고 메시지 영역만 인플레이스 패치!
-    // → 처음 방에 들어가서 바로 입력창을 눌러도 키보드가 절대 내려가지 않음!
-    if (!patchActiveRoomMessages(roomId, true)) {
+    // 핵심: history 응답 도착 시 전체 DOM을 날리지 않고 메시지 영역만 인플레이스 패치!
+    if (!patchActiveRoomMessages(roomId, false)) {
       render();
     }
   }
@@ -456,6 +598,7 @@ function handleSyncUpdate(data, syncedRoomId) {
         }
       }
     }
+    saveAppSnapshot();
     sidebarChanged = true;
   }
 
@@ -1099,9 +1242,12 @@ function openSettingsModal(initialTab) {
 async function doLocalLogout() {
   syncEngine?.stop();
   await setToken(null);
+  await kvDel('app_snapshot');
   state.me = null;
   state.rooms = [];
   state.friends = [];
+  state.messagesByRoom = {};
+  hydratedRoomsFromCache.clear();
   activeRoomId = null;
   notifySwActiveRoom(null, false);
   showToast('로그아웃되었습니다');
@@ -1252,12 +1398,31 @@ window.addEventListener('resize', () => {
   }
 });
 
-// 가시성 변화 시 서비스워커에 현재 방 상태 전달
+// 가시성 변화 시 서비스워커에 현재 방 상태 전달 + 백그라운드 푸시 인박스 즉시 반영 + 구독 상태 점검
 document.addEventListener('visibilitychange', () => {
-  notifySwActiveRoom(activeRoomId, document.visibilityState === 'visible');
+  const isVisible = document.visibilityState === 'visible';
+  notifySwActiveRoom(activeRoomId, isVisible);
+  if (isVisible && state.me) {
+    drainAndApplyPushInbox({ triggerSync: false });
+    if (!prefs?.notificationsUserDisabled) {
+      verifyPushSubscriptionHealth();
+    }
+  }
 });
 
-/** 앱 부트스트랩 (로그인 화면 우선 / 유지된 세션 복구 + 푸시 자동 재동기화) */
+// URL 해시(#room/<id>) 직접 이동 시 즉시 해당 방 열기
+window.addEventListener('hashchange', () => {
+  if (!state.me) return;
+  const m = window.location.hash.match(/^#room\/(.+)$/);
+  if (m) {
+    const rid = decodeURIComponent(m[1]);
+    if (rid && rid !== activeRoomId) {
+      openRoomFromNotification(rid, null);
+    }
+  }
+});
+
+/** 앱 부트스트랩 (알림 클릭 콜드 스타트 0초 복원 + 백그라운드 검증 / 첫 방문은 로그인 화면 우선) */
 async function init() {
   setupVisualViewportSync();
   initPwaInstallPrompt();
@@ -1265,12 +1430,13 @@ async function init() {
     if (state.me) patchDiscordSidebarOnly();
   });
 
-  prefs = await loadPrefs();
+  // 1) 동기식 설정 즉시 적용 (IndexedDB 대기 0ms)
+  prefs = loadPrefsSync();
   setCustomGasUrl(prefs.customGasUrl || '');
   applyPrefsToDom(prefs);
 
   setPrefsProvider(() => prefs);
-  setNotificationRoomHandler((rid) => selectRoom(rid, true));
+  setNotificationRoomHandler((rid, pushMsg) => openRoomFromNotification(rid, pushMsg));
   setPushReceivedHandler((payload) => {
     // FCM 푸시 페이로드에 메시지가 있으면 폴링 기다리지 않고 0초 만에 화면에 즉시 주입!
     if (payload?.message && payload.roomId) {
@@ -1280,10 +1446,71 @@ async function init() {
     }
   });
 
-  await registerServiceWorker();
-  syncPrefsToSw(prefs);
+  // 2) 서비스워커 등록은 UI 렌더링을 막지 않고 비동기 병렬 실행
+  registerServiceWorker().then(() => {
+    syncPrefsToSw(prefs);
+    notifySwActiveRoom(activeRoomId, document.visibilityState === 'visible');
+  });
 
-  const token = await getToken();
+  // 3) 유지된 세션 + 로컬 스냅샷이 있으면 네트워크 기다리지 않고 0초 만에 채팅 화면 즉시 오픈!
+  const syncToken = getTokenSync();
+  const snap = syncToken ? kvGetSync('app_snapshot', null) : null;
+
+  if (syncToken && snap?.me) {
+    state.me = normalizeAccount(snap.me);
+    state.rooms = normalizeRooms(snap.rooms || []);
+    state.friends = (snap.friends || []).map((f) => normalizeAccount(f));
+    for (const r of state.rooms) {
+      const reads = {};
+      for (const m of r.members || []) reads[m.userId] = m.lastReadSeq || 0;
+      state.memberReadByRoom[r.roomId] = reads;
+    }
+
+    startRealtimeSync();
+
+    // 알림 탭 해시(#room/<id>) 또는 데스크톱 첫 방을 0ms 즉시 렌더링!
+    const hashMatch = window.location.hash.match(/^#room\/(.+)$/);
+    const hashRoomId = hashMatch ? decodeURIComponent(hashMatch[1]) : '';
+    if (hashRoomId && state.rooms.some((r) => r.roomId === hashRoomId)) {
+      selectRoom(hashRoomId, true);
+    } else if (state.rooms.length > 0 && window.innerWidth >= 768) {
+      selectRoom(state.rooms[0].roomId, false);
+    } else {
+      render();
+    }
+
+    // 서비스워커가 저장해 둔 최신 푸시 메시지를 ~5ms 안에 화면에 즉시 추가!
+    drainAndApplyPushInbox({ triggerSync: false });
+
+    // IndexedDB 최신 설정 동기화 (비차단)
+    loadPrefs().then((latestPrefs) => {
+      prefs = latestPrefs;
+      setCustomGasUrl(prefs.customGasUrl || '');
+      applyPrefsToDom(prefs);
+      syncPrefsToSw(prefs);
+    });
+
+    // 백그라운드에서 세션 검증 + 방/친구 최신화 (UI 차단 없음!)
+    callApi('me', {}, { retries: 1 }).then(async (meRes) => {
+      if (meRes.ok && meRes.data?.user) {
+        state.me = normalizeAccount(meRes.data.user);
+        syncMigratedProfileIfNeeded(meRes.data.user);
+        saveAppSnapshot();
+        autoSyncPushIfPermitted();
+        loadInitialData({ background: true });
+      } else if (meRes.error?.code === 'AUTH_REQUIRED' || meRes.error?.code === 'INVALID_TOKEN') {
+        await doLocalLogout();
+      }
+    });
+    return;
+  }
+
+  // 스냅샷이 없는 경우(최초 접속 / 로그아웃 후 재방문)
+  prefs = await loadPrefs();
+  setCustomGasUrl(prefs.customGasUrl || '');
+  applyPrefsToDom(prefs);
+
+  const token = syncToken || (await getToken());
   if (token) {
     const meRes = await callApi('me', {}, { retries: 1 });
     if (meRes.ok && meRes.data?.user) {
@@ -1291,7 +1518,7 @@ async function init() {
       syncMigratedProfileIfNeeded(meRes.data.user);
       startRealtimeSync();
       await loadInitialData();
-      // 이미 알림 권한이 허용되어 있다면(설정에 false로 되어 있더라도) 백그라운드 푸시 토큰 자동 동기화!
+      drainAndApplyPushInbox({ triggerSync: false });
       autoSyncPushIfPermitted();
       return;
     } else {

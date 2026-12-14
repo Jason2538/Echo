@@ -1,7 +1,7 @@
 /**
  * ===========================================================================
  * Echo Messenger 통합 Google Apps Script 백엔드 (ALL_IN_ONE_Code.gs)
- * - 실시간 고속 캐싱 + 백그라운드 FCM 푸시 + 관리자 API + 계정 마이그레이션 포함
+ * - 실시간 고속 캐싱 + 앱 종료 상태 백그라운드 FCM 푸시 + 관리자 API + 계정 마이그레이션
  * - 사용법: Apps Script 편집기에서 기존 .gs 파일 코드를 모두 지우고
  *           Code.gs 하나에 이 파일 전체를 붙여넣고 저장 후
  *           [배포 → 배포 관리 → 연필 아이콘 → 새 버전 → 배포]를 누르세요.
@@ -1697,18 +1697,28 @@ function handleUnregisterPushToken(userId, p) {
   return okResponse({ unregistered: true });
 }
 
-/** 테스트 알림 발송 */
-function handleTestPush(userId) {
+/** 테스트 알림 발송 (delaySec: 0~10초 지연 후 발송 → 앱 완전히 닫고 실제 서버 FCM 도착 확인용) */
+function handleTestPush(userId, p) {
+  if (!getProp('FCM_SA_JSON')) {
+    return errResponse('FCM_NOT_CONFIGURED', 'Apps Script 속성에 FCM_SA_JSON이 설정되지 않았습니다.');
+  }
   var tokens = getTokensForUsers([userId]);
   if (tokens.length === 0) {
     return errResponse('NO_PUSH_TOKEN', '등록된 푸시 알림 기기가 없습니다. 먼저 알림을 켜 주세요.');
   }
+  var delaySec = Math.max(0, Math.min(10, Number((p && p.delaySec) || 0)));
+  if (delaySec > 0) {
+    Utilities.sleep(Math.round(delaySec * 1000));
+  }
   var sent = dispatchFcmBatch(tokens, {
-    title: 'Echo 테스트 알림',
-    body: '앱이 꺼져 있어도 이렇게 즉시 알림이 도착합니다!',
+    title: delaySec > 0 ? 'Echo 종료 상태 푸시 테스트' : 'Echo 테스트 알림',
+    body:
+      delaySec > 0
+        ? '앱을 완전히 닫은 상태에서도 서버 FCM 알림이 정상 도착했습니다!'
+        : '앱이 꺼져 있어도 이렇게 즉시 알림이 도착합니다!',
     roomId: '',
   });
-  return okResponse({ sent: sent, total: tokens.length });
+  return okResponse({ sent: sent, total: tokens.length, delaySec: delaySec });
 }
 
 /** 방 메시지 저장 후 수신 대상자에게 병렬 푸시 + 실시간 메시지 데이터 발송 */
@@ -2250,7 +2260,7 @@ function doPost(e) {
       // 푸시
       case 'registerPushToken': return handleRegisterPushToken(userId, req);
       case 'unregisterPushToken': return handleUnregisterPushToken(userId, req);
-      case 'testPush': return handleTestPush(userId);
+      case 'testPush': return handleTestPush(userId, req);
 
       // 관리자 전용
       case 'adminOverview': return handleAdminOverview(userId);
