@@ -1,0 +1,133 @@
+/* ==========================================================================
+   Echo (Discord 스타일) 디자인 토큰 — 다크 기본 + 라이트 모드 지원
+   ========================================================================== */
+
+:root {
+  --font-sans: "Pretendard Variable", "Pretendard", "gg sans", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+  --font-scale: 1;
+
+  /* 디스코드 다크 팔레트 (기본) */
+  --bg-rail: #1E1F22;
+  --bg-sidebar: #2B2D31;
+  --bg-primary: #313338;
+  --bg-secondary: #2B2D31;
+  --bg-tertiary: #1E1F22;
+  --bg-card: #2B2D31;
+  --bg-elevated: #232428;
+  --bg-input: #383A40;
+  --bg-hover: rgba(78, 80, 88, 0.32);
+  --bg-selected: rgba(78, 80, 88, 0.6);
+  --bg-msg-hover: rgba(2, 2, 2, 0.08);
+  --bg-chrome: rgba(49, 51, 56, 0.92);
+  --bg-tabbar: rgba(30, 31, 34, 0.96);
+
+  --text-primary: #DBDEE1;
+  --text-strong: #F2F3F5;
+  --text-secondary: #949BA4;
+  --text-muted: #80848E;
+  --text-on-accent: #FFFFFF;
+
+  /* 디스코드 시그니처 Blurple & 상태 색상 */
+  --accent: #5865F2;
+  --accent-hover: #4752C4;
+  --accent-soft: rgba(88, 101, 242, 0.22);
+  --danger: #F23F43;
+  --danger-soft: rgba(242, 63, 67, 0.16);
+  --success: #23A55A;
+  --warning: #F0B232;
+  --offline: #80848E;
+
+  --separator: rgba(255, 255, 255, 0.08);
+  --separator-strong: rgba(255, 255, 255, 0.14);
+
+  /* 모서리 */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 9999px;
+
+  /* 그림자 */
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.2);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.36);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.5);
+
+  /* 모션 (부드러운 애플 스프링 곡선) */
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-fast: 170ms;
+  --dur-normal: 280ms;
+  --dur-slow: 380ms;
+
+  /* 레이아웃 치수 */
+  --rail-width: 72px;
+  --sidebar-width: 240px;
+  --members-width: 240px;
+  --header-height: 48px;
+  --tabbar-height: 56px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+
+  color-scheme: dark;
+}
+
+/* 라이트 모드 (디스코드 라이트 테마) */
+:root[data-theme="light"] {
+  --bg-rail: #E3E5E8;
+  --bg-sidebar: #F2F3F5;
+  --bg-primary: #FFFFFF;
+  --bg-secondary: #F2F3F5;
+  --bg-tertiary: #E3E5E8;
+  --bg-card: #F2F3F5;
+  --bg-elevated: #FFFFFF;
+  --bg-input: #EBEDEF;
+  --bg-hover: rgba(116, 127, 141, 0.12);
+  --bg-selected: rgba(116, 127, 141, 0.22);
+  --bg-msg-hover: rgba(6, 6, 7, 0.03);
+  --bg-chrome: rgba(255, 255, 255, 0.94);
+  --bg-tabbar: rgba(242, 243, 245, 0.96);
+
+  --text-primary: #313338;
+  --text-strong: #060607;
+  --text-secondary: #5C5E66;
+  --text-muted: #80848E;
+
+  --separator: rgba(6, 6, 7, 0.08);
+  --separator-strong: rgba(6, 6, 7, 0.14);
+
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.08);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.14);
+
+  color-scheme: light;
+}
+
+/* 글자 크기 4단계 */
+:root[data-font-scale="small"] { --font-scale: 0.9; }
+:root[data-font-scale="medium"] { --font-scale: 1; }
+:root[data-font-scale="large"] { --font-scale: 1.12; }
+:root[data-font-scale="xlarge"] { --font-scale: 1.24; }
+
+/* 강조 색상 프리셋 */
+:root[data-accent="blurple"] { --accent: #5865F2; --accent-hover: #4752C4; --accent-soft: rgba(88, 101, 242, 0.22); }
+:root[data-accent="blue"] { --accent: #007AFF; --accent-hover: #0062CC; --accent-soft: rgba(0, 122, 255, 0.2); }
+:root[data-accent="emerald"] { --accent: #10B981; --accent-hover: #059669; --accent-soft: rgba(16, 185, 129, 0.2); }
+:root[data-accent="rose"] { --accent: #F43F5E; --accent-hover: #E11D48; --accent-soft: rgba(244, 63, 94, 0.2); }
+:root[data-accent="amber"] { --accent: #F59E0B; --accent-hover: #D97706; --accent-soft: rgba(245, 158, 11, 0.22); }
+:root[data-accent="violet"] { --accent: #8B5CF6; --accent-hover: #7C3AED; --accent-soft: rgba(139, 92, 246, 0.22); }
+
+/* 메시지 밀도 */
+:root { --msg-py: 4px; --msg-gap: 10px; }
+:root[data-density="compact"] { --msg-py: 1px; --msg-gap: 4px; }
+:root[data-density="normal"] { --msg-py: 4px; --msg-gap: 10px; }
+:root[data-density="comfortable"] { --msg-py: 8px; --msg-gap: 14px; }
+
+/* 사용자 설정 애니메이션 줄이기 */
+:root[data-reduced-motion="true"] *,
+:root[data-reduced-motion="true"] *::before,
+:root[data-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+

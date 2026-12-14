@@ -1,0 +1,423 @@
+/* ==========================================================================
+   Echo 애플(iOS / iMessage) 전용 디자인 스타일시트
+   - :root[data-style="apple"] 활성화 시 적용
+   ========================================================================== */
+
+:root[data-style="apple"] {
+  --apple-bg: #FFFFFF;
+  --apple-grouped: #F2F2F7;
+  --apple-card: #FFFFFF;
+  --apple-elevated: #FFFFFF;
+  --apple-input: rgba(118, 118, 128, 0.12);
+  --apple-chrome: rgba(255, 255, 255, 0.78);
+  --apple-tabbar: rgba(249, 249, 249, 0.86);
+  --apple-text: #000000;
+  --apple-sub: #8E8E93;
+  --apple-accent: #007AFF;
+  --apple-bubble-me: #007AFF;
+  --apple-bubble-other: #E9E9EB;
+  --apple-bubble-other-text: #000000;
+  --apple-sep: rgba(60, 60, 67, 0.16);
+  --apple-danger: #FF3B30;
+  --apple-success: #34C759;
+  --apple-spring: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --bg-primary: var(--apple-bg);
+  --bg-card: var(--apple-card);
+  --bg-elevated: var(--apple-elevated);
+  --bg-tertiary: var(--apple-input);
+  --text-primary: var(--apple-text);
+  --text-strong: var(--apple-text);
+  --text-secondary: var(--apple-sub);
+  --accent: var(--apple-accent);
+  --danger: var(--apple-danger);
+  --success: var(--apple-success);
+  --separator: var(--apple-sep);
+  color-scheme: light;
+}
+
+:root[data-style="apple"][data-theme="dark"] {
+  --apple-bg: #000000;
+  --apple-grouped: #000000;
+  --apple-card: #1C1C1E;
+  --apple-elevated: #2C2C2E;
+  --apple-input: rgba(118, 118, 128, 0.24);
+  --apple-chrome: rgba(22, 22, 24, 0.78);
+  --apple-tabbar: rgba(24, 24, 26, 0.86);
+  --apple-text: #FFFFFF;
+  --apple-sub: #8E8E93;
+  --apple-accent: #0A84FF;
+  --apple-bubble-me: #0A84FF;
+  --apple-bubble-other: #26252A;
+  --apple-bubble-other-text: #FFFFFF;
+  --apple-sep: rgba(84, 84, 88, 0.42);
+  --apple-danger: #FF453A;
+  --apple-success: #30D158;
+  color-scheme: dark;
+}
+
+/* 애플 앱 컨테이너 (데스크톱에서도 깔끔한 중앙 카드 또는 풀스크린) */
+.apple-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: var(--apple-bg);
+  color: var(--apple-text);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+@media (min-width: 820px) {
+  .apple-shell {
+    flex-direction: row;
+  }
+  .apple-sidebar-pane {
+    width: 340px;
+    flex-shrink: 0;
+    border-right: 0.5px solid var(--apple-sep);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: hidden;
+  }
+  .apple-detail-pane {
+    flex: 1;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: hidden;
+    background: var(--apple-bg);
+  }
+  .apple-tabbar {
+    position: absolute !important;
+  }
+}
+
+@media (max-width: 819px) {
+  .apple-sidebar-pane {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .apple-detail-pane {
+    position: absolute;
+    inset: 0;
+    z-index: 50;
+    background: var(--apple-bg);
+    transform: translateX(100%);
+    transition: transform 320ms var(--apple-spring);
+    display: flex;
+    flex-direction: column;
+  }
+  .apple-detail-pane.open {
+    transform: translateX(0);
+    box-shadow: -10px 0 30px rgba(0, 0, 0, 0.16);
+  }
+}
+
+/* iOS 블러 네비게이션 바 */
+.apple-nav {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: calc(46px + var(--safe-top));
+  padding: var(--safe-top) 10px 0;
+  background: var(--apple-chrome);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 0.5px solid var(--apple-sep);
+}
+
+.apple-nav-title {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--apple-text);
+}
+
+.apple-large-title {
+  margin: 0;
+  padding: 10px 18px 8px;
+  font-size: calc(34px * var(--font-scale));
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--apple-text);
+}
+
+.apple-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 16px 12px;
+  padding: 0 12px;
+  height: 36px;
+  border-radius: 11px;
+  background: var(--apple-input);
+  color: var(--apple-sub);
+}
+
+.apple-search input {
+  flex: 1;
+  color: var(--apple-text);
+  font-size: 15px;
+}
+
+/* iOS 채팅 셀 */
+.apple-room-cell {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 16px;
+  text-align: left;
+  position: relative;
+  transition: background-color 140ms ease;
+}
+
+.apple-room-cell:hover,
+.apple-room-cell.active {
+  background: var(--apple-input);
+}
+
+.apple-room-cell + .apple-room-cell::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 74px;
+  right: 16px;
+  height: 0.5px;
+  background: var(--apple-sep);
+}
+
+.apple-room-name {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--apple-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.apple-room-preview {
+  font-size: 14px;
+  color: var(--apple-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+
+/* iOS 반투명 하단 탭바 */
+.apple-tabbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  height: calc(54px + var(--safe-bottom));
+  padding-bottom: var(--safe-bottom);
+  background: var(--apple-tabbar);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border-top: 0.5px solid var(--apple-sep);
+}
+
+.apple-tab-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--apple-sub);
+}
+
+.apple-tab-btn.active {
+  color: var(--apple-accent);
+}
+
+/* iMessage 말풍선 스트림 */
+.apple-messages {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 14px 16px;
+  display: block;
+}
+
+.apple-date-pill {
+  width: fit-content;
+  margin: 12px auto 10px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--apple-input);
+  color: var(--apple-sub);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.apple-msg-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 7px;
+  margin-top: 3px;
+  animation: appleBubblePop 260ms var(--apple-spring) both;
+}
+
+@keyframes appleBubblePop {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.apple-msg-row.group-start { margin-top: 12px; }
+.apple-msg-row.me { flex-direction: row-reverse; }
+
+.apple-msg-col {
+  display: flex;
+  flex-direction: column;
+  max-width: 74%;
+  min-width: 0;
+}
+
+.apple-msg-row.me .apple-msg-col { align-items: flex-end; }
+
+.apple-msg-line {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.apple-msg-row.me .apple-msg-line { flex-direction: row-reverse; }
+
+.apple-bubble {
+  padding: 9px 14px;
+  border-radius: 19px;
+  font-size: calc(15.5px * var(--font-scale));
+  line-height: 1.4;
+  word-break: break-word;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.apple-msg-row.me .apple-bubble {
+  background: var(--apple-bubble-me);
+  color: #FFFFFF;
+}
+
+.apple-msg-row.other .apple-bubble {
+  background: var(--apple-bubble-other);
+  color: var(--apple-bubble-other-text);
+}
+
+.apple-msg-row.me.group-end .apple-bubble { border-bottom-right-radius: 5px; }
+.apple-msg-row.other.group-end .apple-bubble { border-bottom-left-radius: 5px; }
+
+.apple-bubble.emoji-only {
+  background: transparent !important;
+  padding: 2px 4px;
+  font-size: 38px;
+}
+
+.apple-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  flex-shrink: 0;
+  margin-bottom: 2px;
+}
+
+.apple-msg-row.me .apple-meta { align-items: flex-end; }
+
+.apple-unread {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--apple-accent);
+  line-height: 1;
+}
+
+.apple-time {
+  font-size: 10.5px;
+  color: var(--apple-sub);
+  white-space: nowrap;
+}
+
+/* iMessage 점 3개 입력 중 말풍선 */
+.apple-typing-bubble {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 12px 15px;
+  border-radius: 19px;
+  border-bottom-left-radius: 5px;
+  background: var(--apple-bubble-other);
+}
+
+/* iOS 캡슐 입력창 */
+.apple-composer-wrap {
+  padding: 8px 12px calc(10px + var(--safe-bottom));
+  background: var(--apple-chrome);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border-top: 0.5px solid var(--apple-sep);
+}
+
+.apple-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.apple-pill-input {
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  min-height: 38px;
+  padding: 4px 5px 4px 14px;
+  border-radius: 20px;
+  background: var(--apple-card);
+  border: 1px solid var(--apple-sep);
+}
+
+.apple-pill-input textarea {
+  flex: 1;
+  max-height: 110px;
+  padding: 4px 0;
+  font-size: calc(15.5px * var(--font-scale));
+  color: var(--apple-text);
+  resize: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.apple-send-circle {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--apple-accent);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform: scale(0.65);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 200ms var(--apple-spring), opacity 160ms ease;
+}
+
+.apple-send-circle.ready {
+  transform: scale(1);
+  opacity: 1;
+  pointer-events: auto;
+}

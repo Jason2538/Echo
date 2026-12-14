@@ -1,11 +1,33 @@
-<div align="center">
+# Echo — 서버 비용 0원 디스코드 스타일 웹 메신저 (PWA)
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+- **라이브 앱**: https://jason2538.github.io/echo-messenger/
+- **설치·운영 상세 가이드**: [SETUP.md](SETUP.md)
 
-  <h1>Built with AI Studio</h2>
+## 아키텍처
+- **프론트엔드**: GitHub Pages (빌드 도구 없는 순수 HTML/CSS/ES 모듈, 디스코드 다크/라이트 UI, 모바일·데스크톱 반응형)
+- **백엔드 API**: Google Apps Script (`doPost` 단일 엔드포인트, `text/plain` POST로 CORS 프리플라이트 회피)
+- **데이터베이스**: Google 스프레드시트 (8개 탭 자동 생성 + 20만 행 초과 시 자동 아카이브 회전)
+- **파일 저장소**: Google Drive (`Echo Messenger Files/files`, `avatars` + Drive API v3 8MB 청크 Resumable Upload & 릴레이 폴백)
+- **푸시 알림**: Firebase Cloud Messaging HTTP v1 (Apps Script RS256 서비스 계정 JWT + 최우선순위 `Urgency: high`)
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## 보안 설계
+- **인증**: PBKDF2(HMAC-SHA256 반복) + 랜덤 Salt, 랜덤 UUID 결합 세션 토큰(DB에는 SHA-256 해시만 저장), 5회 연속 실패 시 10분 잠금
+- **XSS / 수식 주입 방지**: 사용자 입력은 DOM에 `textContent`로만 출력, 시트 저장 시 `=`, `+`, `-`, `@` 선두 문자 이스케이프
+- **속도 제한**: 사용자별 전체 초당 5회, `send` 분당 60회 (`CacheService`)
+- **파일 공유 권한 안내**: 업로드된 파일은 Drive의 *"링크가 있는 모든 사용자 보기"* 권한으로 공유되지만, Drive 파일 ID는 추측이 불가능하며 해당 채팅방 멤버에게만 전달됩니다. 모두에게 삭제된 파일 메시지는 Drive 휴지통으로 자동 이동됩니다.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## 현재 한계와 수치 정리
+| 항목 | 수치 / 기준 |
+| :--- | :--- |
+| 실시간 폴링 간격 | 채팅방 활성 1.5초 / 목록 4초 / 2분 유휴 시 10초 / 백그라운드 중지 |
+| 권장 동시 접속자 | 약 **20명 이하** (Google Apps Script 동시 실행 30개 제한 기준) |
+| 텍스트 메시지 길이 | 최대 5,000자 (수정 15분 이내, 모두에게 삭제 5분 이내) |
+| 파일 저장 용량 | 본인 Google Drive 남은 용량 기준 (기본 무료 15GB) |
+| 방해금지 모드 알림 | OS 정책상 웹앱 강제 우회 불가 → 기기 방해금지 예외 앱에 Echo 추가 시 동작 |
 
-</div>
+## 다음에 추가하면 좋을 기능
+- WebRTC 기반 음성/영상 통화 채널 (`🔊 라운지`)
+- 메시지 전문 검색 인덱스 고도화 및 날짜별 점프
+- 프로필 사진 직접 업로드(512px 캔버스 리사이즈) UI 버튼
+- 커스텀 이모지 스티커 팩 및 코드 블록 마크다운 하이라이팅
+- 관리자 대시보드(초대 코드 원클릭 변경, 활성 사용자 모니터링)

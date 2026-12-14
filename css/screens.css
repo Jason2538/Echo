@@ -1,0 +1,854 @@
+/* ==========================================================================
+   디스코드 3단 레이아웃 + 모바일 반응형 드로어/탭바 + 메시지 스트림
+   ========================================================================== */
+
+.discord-shell {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-primary);
+}
+
+/* ---------- 1열: 최좌측 서버 레일 ---------- */
+.server-rail {
+  width: var(--rail-width);
+  flex-shrink: 0;
+  background: var(--bg-rail);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: calc(12px + var(--safe-top)) 0 12px;
+  gap: 8px;
+  overflow-y: auto;
+}
+
+.rail-sep {
+  width: 32px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--separator-strong);
+  margin: 2px 0;
+}
+
+.rail-item-wrap {
+  position: relative;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+/* 왼쪽 흰색 활성 인디케이터 필 */
+.rail-pill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 4px;
+  height: 0;
+  border-radius: 0 4px 4px 0;
+  background: var(--text-strong);
+  transition: height 180ms var(--ease-spring);
+}
+
+.rail-item-wrap.active .rail-pill { height: 40px; }
+.rail-item-wrap.has-unread:not(.active) .rail-pill { height: 8px; }
+.rail-item-wrap:hover:not(.active) .rail-pill { height: 20px; }
+
+.rail-btn {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--bg-primary);
+  color: var(--text-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 16px;
+  transition: border-radius 220ms var(--ease-spring), background-color 180ms ease, transform 180ms var(--ease-bounce);
+}
+
+.rail-btn:active { transform: scale(0.92); }
+
+.rail-btn:hover,
+.rail-item-wrap.active .rail-btn {
+  border-radius: 16px;
+  background: var(--accent);
+  color: #FFFFFF;
+}
+
+.rail-btn.add-btn {
+  color: var(--success);
+}
+
+.rail-btn.add-btn:hover {
+  background: var(--success);
+  color: #FFFFFF;
+}
+
+.rail-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  border: 3px solid var(--bg-rail);
+}
+
+/* ---------- 2열: 채널 / DM 사이드바 ---------- */
+.channel-sidebar {
+  width: var(--sidebar-width);
+  flex-shrink: 0;
+  background: var(--bg-sidebar);
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--separator);
+}
+
+.sidebar-header {
+  height: calc(var(--header-height) + var(--safe-top));
+  padding: var(--safe-top) 14px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--separator);
+  font-weight: 700;
+  font-size: 15px;
+  color: var(--text-strong);
+  flex-shrink: 0;
+}
+
+.sidebar-search-btn {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sidebar-list {
+  flex: 1;
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sidebar-category {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 8px 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.channel-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: var(--radius-xs);
+  color: var(--text-secondary);
+  font-size: 14.5px;
+  font-weight: 500;
+  text-align: left;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.channel-row:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.channel-row.active {
+  background: var(--bg-selected);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.channel-row.unread {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.channel-hash {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-muted);
+  width: 20px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.channel-row-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.channel-row-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 사이드바 하단 내 상태 바 */
+.user-panel {
+  height: 54px;
+  padding: 0 8px;
+  background: var(--bg-elevated);
+  border-top: 1px solid var(--separator);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.user-panel-info {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.user-panel-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.user-panel-status {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 3열: 메인 영역 (채팅 / 친구 / 설정) ---------- */
+.main-stage {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-primary);
+  position: relative;
+  animation: stageFadeIn 220ms var(--ease-spring) both;
+}
+
+@keyframes stageFadeIn {
+  from { opacity: 0.72; transform: translateX(6px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.chat-topbar {
+  height: calc(var(--header-height) + var(--safe-top));
+  padding: var(--safe-top) 12px 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--bg-chrome);
+  flex-shrink: 0;
+}
+
+.chat-topbar-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.chat-topbar-name {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-topbar-topic {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  padding-left: 10px;
+  border-left: 1px solid var(--separator-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-body-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.chat-column {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 디스코드 메시지 스트림 */
+.dc-messages {
+  flex: 1;
+  min-height: 0;
+  padding: 14px 0 14px;
+  display: block;
+}
+
+.dc-welcome {
+  padding: 20px 18px 16px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--separator);
+}
+
+.dc-welcome-badge {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  background: var(--bg-input);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 32px;
+  font-weight: 700;
+  color: var(--text-strong);
+  margin-bottom: 10px;
+}
+
+.dc-welcome h2 {
+  margin: 0 0 4px;
+  font-size: 24px;
+  color: var(--text-strong);
+}
+
+.dc-welcome p {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.dc-date-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 16px 8px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.dc-date-divider::before,
+.dc-date-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--separator);
+}
+
+/* 메시지 행 (디스코드 Cozy 레이아웃) */
+.dc-msg {
+  position: relative;
+  padding: 3px 16px 3px 72px;
+  min-height: 24px;
+  transition: background-color 140ms ease, transform 220ms var(--ease-spring);
+  animation: msgFadeSlideIn 260ms var(--ease-spring) both;
+}
+
+@keyframes msgFadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.dc-msg.group-start {
+  margin-top: 14px;
+  padding-top: 4px;
+  min-height: 44px;
+}
+
+.dc-msg:hover {
+  background: var(--bg-msg-hover);
+}
+
+.dc-msg-avatar {
+  position: absolute;
+  left: 16px;
+  top: 4px;
+  cursor: pointer;
+}
+
+.dc-msg-hover-time {
+  position: absolute;
+  left: 8px;
+  top: 5px;
+  width: 54px;
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  opacity: 0;
+}
+
+.dc-msg:hover .dc-msg-hover-time { opacity: 1; }
+
+/* 답장 꺾인 연결선 */
+.dc-reply-ref {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  position: relative;
+}
+
+.dc-reply-ref::before {
+  content: "";
+  position: absolute;
+  left: -38px;
+  top: 8px;
+  width: 30px;
+  height: 12px;
+  border-top: 2px solid var(--text-muted);
+  border-left: 2px solid var(--text-muted);
+  border-top-left-radius: 6px;
+  opacity: 0.6;
+}
+
+.dc-reply-ref strong {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dc-reply-ref-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dc-msg-header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.dc-msg-author {
+  font-size: calc(15px * var(--font-scale));
+  font-weight: 600;
+  color: var(--text-strong);
+  cursor: pointer;
+}
+
+.dc-msg-author:hover { text-decoration: underline; }
+
+.dc-msg-time {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.dc-msg-unread {
+  font-size: 11px;
+  font-weight: 700;
+  color: #5865F2;
+  background: var(--accent-soft);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.dc-msg-content {
+  font-size: calc(15px * var(--font-scale));
+  line-height: 1.42;
+  color: var(--text-primary);
+  word-break: break-word;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.dc-msg-content.emoji-only {
+  font-size: 38px;
+  line-height: 1.2;
+}
+
+.dc-msg-content.deleted {
+  font-style: italic;
+  color: var(--text-muted);
+}
+
+.dc-msg-edited {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-left: 5px;
+}
+
+/* 디스코드 파일 임베드 카드 */
+.dc-file-embed {
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  max-width: 380px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  border: 1px solid var(--separator);
+  cursor: pointer;
+}
+
+.dc-file-embed:hover { border-color: var(--accent); }
+.dc-file-embed img { width: 36px; height: 36px; flex-shrink: 0; }
+.dc-file-name { font-size: 14px; font-weight: 600; color: #00A8FC; word-break: break-all; }
+.dc-file-size { font-size: 12px; color: var(--text-secondary); }
+
+.dc-img-embed {
+  margin-top: 6px;
+  max-width: 300px;
+  max-height: 260px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  border: 1px solid var(--separator);
+}
+
+/* 디스코드 반응 칩 */
+.dc-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.dc-reaction-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  border: 1px solid var(--separator);
+  font-size: 13px;
+  color: var(--text-primary);
+  transition: transform 180ms var(--ease-bounce), border-color 150ms ease, background-color 150ms ease;
+}
+
+.dc-reaction-chip:active { transform: scale(0.92); }
+.dc-reaction-chip:hover { border-color: var(--text-muted); transform: translateY(-1px); }
+.dc-reaction-chip.mine {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: #FFFFFF;
+}
+
+/* 호버 시 우측 상단 플로팅 액션 툴바 */
+.dc-hover-actions {
+  position: absolute;
+  right: 16px;
+  top: -14px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--separator-strong);
+  box-shadow: var(--shadow-sm);
+  z-index: 5;
+  opacity: 0;
+  transform: translateY(4px) scale(0.96);
+  pointer-events: none;
+  transition: opacity 150ms ease, transform 200ms var(--ease-spring);
+}
+
+.dc-msg:hover .dc-hover-actions {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+.dc-hover-actions button {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+.dc-hover-actions button:hover {
+  background: var(--bg-hover);
+  color: var(--text-strong);
+}
+
+@keyframes highlightFlash {
+  0%, 100% { background: transparent; }
+  35% { background: var(--accent-soft); }
+}
+
+.msg-highlight { animation: highlightFlash 1s ease; }
+
+/* 하단 입력창 (디스코드 박스) */
+.dc-composer-wrap {
+  padding: 0 16px calc(10px + var(--safe-bottom));
+  flex-shrink: 0;
+}
+
+.dc-reply-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 12px;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: var(--bg-secondary);
+  border: 1px solid var(--separator);
+  border-bottom: none;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.dc-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+}
+
+.dc-composer.has-reply {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.dc-composer textarea {
+  flex: 1;
+  max-height: 120px;
+  padding: 5px 2px;
+  font-size: calc(15px * var(--font-scale));
+  line-height: 1.38;
+  color: var(--text-strong);
+  resize: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.dc-composer textarea::placeholder { color: var(--text-muted); }
+
+.dc-send-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.4;
+  transition: opacity 140ms ease, background-color 140ms ease;
+}
+
+.dc-send-btn.ready { opacity: 1; }
+.dc-send-btn.ready:hover { background: var(--accent-hover); }
+
+.dc-typing-bar {
+  height: 22px;
+  padding: 4px 4px 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.typing-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.typing-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--text-strong);
+  animation: typingPulse 1.2s infinite ease-in-out;
+}
+.typing-dot:nth-child(2) { animation-delay: 0.16s; }
+.typing-dot:nth-child(3) { animation-delay: 0.32s; }
+
+@keyframes typingPulse {
+  0%, 60%, 100% { opacity: 0.35; transform: scale(0.85); }
+  30% { opacity: 1; transform: scale(1.1); }
+}
+
+/* ---------- 4열: 우측 멤버 목록 사이드바 ---------- */
+.members-sidebar {
+  width: var(--members-width);
+  flex-shrink: 0;
+  background: var(--bg-sidebar);
+  border-left: 1px solid var(--separator);
+  padding: 14px 10px;
+  overflow-y: auto;
+  animation: slideInRight 240ms var(--ease-spring) both;
+}
+
+@keyframes slideInRight {
+  from { opacity: 0; transform: translateX(18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.members-group-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+  padding: 10px 8px 6px;
+}
+
+.member-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  text-align: left;
+}
+
+.member-row:hover { background: var(--bg-hover); }
+.member-row.offline { opacity: 0.45; }
+
+/* ---------- 로그인 / 온보딩 ---------- */
+.auth-screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: radial-gradient(circle at top left, rgba(88, 101, 242, 0.35), transparent 55%), var(--bg-rail);
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 400px;
+  padding: 28px 24px;
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
+  border: 1px solid var(--separator);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.auth-logo {
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  margin: 0 auto;
+}
+
+.auth-heading { text-align: center; }
+.auth-heading h1 { margin: 0; font-size: 22px; color: var(--text-strong); }
+.auth-heading p { margin: 6px 0 0; font-size: 13.5px; color: var(--text-secondary); }
+.auth-error { color: var(--danger); font-size: 12.5px; text-align: center; min-height: 16px; }
+.field-group { display: flex; flex-direction: column; gap: 10px; }
+
+/* ---------- 모바일 반응형 (< 768px): 디스코드 모바일 스타일 ---------- */
+.mobile-only { display: none; }
+.mobile-tabbar { display: none; }
+
+@media (max-width: 767px) {
+  .mobile-only { display: inline-flex; }
+  .chat-topbar-topic { display: none; }
+  .members-sidebar {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 60;
+    box-shadow: var(--shadow-lg);
+  }
+
+  /* 모바일에서는 'nav'(서버+채널 목록) 또는 'chat'(채팅방) 뷰 전환 */
+  .discord-shell.mobile-nav-open .main-stage { display: none; }
+  .discord-shell.mobile-nav-open .server-rail,
+  .discord-shell.mobile-nav-open .channel-sidebar {
+    display: flex;
+    padding-bottom: calc(var(--tabbar-height) + var(--safe-bottom));
+  }
+  .discord-shell.mobile-nav-open .channel-sidebar {
+    flex: 1;
+    width: auto;
+  }
+
+  .discord-shell:not(.mobile-nav-open) .server-rail,
+  .discord-shell:not(.mobile-nav-open) .channel-sidebar {
+    display: none;
+  }
+
+  .mobile-tabbar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 50;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    height: calc(var(--tabbar-height) + var(--safe-bottom));
+    padding-bottom: var(--safe-bottom);
+    background: var(--bg-tabbar);
+    border-top: 1px solid var(--separator);
+  }
+
+  .discord-shell:not(.mobile-nav-open) .mobile-tabbar {
+    display: none;
+  }
+
+  .mobile-tab-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .mobile-tab-btn.active { color: var(--text-strong); }
+
+  .dc-msg { padding-left: 62px; padding-right: 12px; }
+  .dc-msg-avatar { left: 12px; }
+  .dc-hover-actions { display: none !important; }
+}

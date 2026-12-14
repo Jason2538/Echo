@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 220" fill="none">
+  <circle cx="140" cy="110" r="88" fill="#007AFF" fill-opacity="0.09"/>
+  <circle cx="140" cy="110" r="62" fill="#32D7C4" fill-opacity="0.12"/>
+  <!-- 상대 말풍선 -->
+  <rect x="38" y="54" width="136" height="54" rx="22" fill="#E9E9EB"/>
+  <rect x="58" y="72" width="76" height="8" rx="4" fill="#AEAEB2"/>
+  <rect x="58" y="86" width="48" height="7" rx="3.5" fill="#C7C7CC"/>
+  <!-- 내 말풍선 -->
+  <rect x="106" y="118" width="136" height="54" rx="22" fill="#007AFF"/>
+  <rect x="126" y="136" width="84" height="8" rx="4" fill="#FFFFFF" fill-opacity="0.9"/>
+  <rect x="126" y="150" width="54" height="7" rx="3.5" fill="#FFFFFF" fill-opacity="0.6"/>
+  <!-- 반짝임 포인트 -->
+  <circle cx="222" cy="64" r="7" fill="#32D7C4"/>
+  <circle cx="56" cy="156" r="5" fill="#007AFF" fill-opacity="0.5"/>
+</svg>

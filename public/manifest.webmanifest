@@ -1,0 +1,34 @@
+{
+  "id": "./",
+  "name": "Echo Messenger",
+  "short_name": "Echo",
+  "description": "Google Apps Script 및 Google Drive 연동 실시간 웹 메신저",
+  "lang": "ko",
+  "dir": "ltr",
+  "display": "standalone",
+  "orientation": "any",
+  "start_url": "./",
+  "scope": "./",
+  "theme_color": "#5865F2",
+  "background_color": "#1E1F22",
+  "icons": [
+    {
+      "src": "./assets/app-icon/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/app-icon/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/app-icon/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

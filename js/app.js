@@ -1,0 +1,1131 @@
+/**
+ * Echo 메신저 메인 애플리케이션 — 실제 Google Apps Script & Google Drive 연동
+ * - 인플레이스 DOM 패치로 모바일·태블릿 키보드 깜빡임/사라짐 완전 방지
+ * - VisualViewport 높이 동기화(--app-vh)로 가상 키보드 열림/닫힘 시 레이아웃 안정화
+ * - SyncEngine v2 + 푸시 수신 즉시 동기화(syncNow) + 낙관적 전송 중복 제거
+ * - 앱 시작/로그인 시 백그라운드 푸시 토큰 자동 동기화 및 서비스워커 상태 공유
+ */
+import { callApi, getToken, setToken, setCustomGasUrl, onConnectionChange } from './api.js';
+import { SyncEngine } from './sync.js';
+import { loadPrefs, savePrefs, applyPrefsToDom, kvGet, kvSet } from './store.js';
+import {
+  el,
+  icon,
+  avatarEl,
+  showToast,
+  showInAppBanner,
+  playChime,
+  vibrateDevice,
+  isQuietHoursNow,
+  openSheet,
+} from './ui/dom.js';
+import { renderAuthScreen } from './auth.js';
+import { renderDiscordChat } from './chat.js';
+import { renderAppleApp } from './apple-ui.js';
+import { openExpandedSettingsModal } from './settings-modal.js';
+import {
+  registerServiceWorker,
+  ensurePushSynced,
+  updateAppBadge,
+  setNotificationRoomHandler,
+  setPushReceivedHandler,
+  setPrefsProvider,
+  notifySwActiveRoom,
+  syncPrefsToSw,
+  initPwaInstallPrompt,
+} from './push.js';
+
+let prefs = null;
+let syncEngine = null;
+let connectionStatus = 'online';
+
+const state = {
+  me: null,
+  friends: [],
+  rooms: [],
+  messagesByRoom: {},
+  memberReadByRoom: {},
+  typingByRoom: {},
+  storage: { usedBytes: 0, limitBytes: 15 * 1024 * 1024 * 1024 },
+};
+
+// 방별 임시 입력 내용 (키보드/화면 전환 시에도 입력 중인 글 보존)
+const draftByRoom = {};
+
+// 현재 선택된 뷰
+let activeMode = 'home'; // 'home' (DM & 친구) | 'groups' (그룹 서버)
+let homeView = 'friends'; // 'friends' | 'dm'
+let activeRoomId = null;
+let showMembers = window.innerWidth >= 1024;
+let mobileNavOpen = window.innerWidth < 768;
+let markReadTimer = null;
+
+// 현재 마운트된 채팅 뷰 핸들 (키보드/입력창 파괴 없이 인플레이스 업데이트!)
+let mountedChatApi = null;
+let mountedAppleApi = null;
+let mountedSidebarNodes = null;
+let lastWindowWidth = window.innerWidth;
+
+/** 모바일/태블릿 가상 키보드 높이 추적 (DOM 재렌더링 없이 CSS 변수만 갱신) */
+function setupVisualViewportSync() {
+  const applyHeight = () => {
+    const vv = window.visualViewport;
+    const h = vv ? vv.height : window.innerHeight;
+    document.documentElement.style.setProperty('--app-vh', `${Math.round(h)}px`);
+    // iOS Safari에서 키보드 올라올 때 body가 밀리는 현상 방지
+    if (vv && vv.offsetTop > 0) {
+      window.scrollTo(0, 0);
+    }
+  };
+  applyHeight();
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', applyHeight);
+    window.visualViewport.addEventListener('scroll', applyHeight);
+  }
+  window.addEventListener('orientationchange', () => setTimeout(applyHeight, 120));
+}
+
+onConnectionChange((st) => {
+  connectionStatus = st;
+  if (mountedSidebarNodes?.statusEl && state.me) {
+    mountedSidebarNodes.statusEl.textContent =
+      connectionStatus === 'reconnecting' ? '연결 중…' : `@${state.me.loginId}`;
+  }
+});
+
+function updateTotalBadge() {
+  const total = state.rooms.reduce((s, r) => s + (r.unreadCount || 0), 0);
+  updateAppBadge(total);
+  return total;
+}
+
+/** 현재 활성 채팅방이 이미 마운트돼 있으면 키보드를 유지한 채 메시지만 인플레이스 갱신 */
+function patchActiveRoomMessages(roomId, forceBottom = false) {
+  if (!roomId || roomId !== activeRoomId) return false;
+  const room = state.rooms.find((r) => r.roomId === roomId);
+  const msgs = state.messagesByRoom[roomId] || [];
+
+  if (prefs?.uiStyle === 'apple' && mountedAppleApi && mountedAppleApi.roomId === roomId) {
+    mountedAppleApi.patchMessages(msgs, room?.members || [], forceBottom);
+    mountedAppleApi.patchSidebar();
+    return true;
+  }
+  if (prefs?.uiStyle !== 'apple' && mountedChatApi && mountedChatApi.roomId === roomId) {
+    mountedChatApi.patchMessages(msgs, room?.members || [], forceBottom);
+    patchDiscordSidebarOnly();
+    return true;
+  }
+  return false;
+}
+
+/** 현재 활성 채팅방 타이핑 표시만 인플레이스 갱신 */
+function patchActiveRoomTyping(roomId) {
+  if (!roomId || roomId !== activeRoomId) return false;
+  const typing = state.typingByRoom[roomId] || [];
+  if (prefs?.uiStyle === 'apple' && mountedAppleApi && mountedAppleApi.roomId === roomId) {
+    mountedAppleApi.patchTyping(typing);
+    return true;
+  }
+  if (prefs?.uiStyle !== 'apple' && mountedChatApi && mountedChatApi.roomId === roomId) {
+    mountedChatApi.patchTyping(typing);
+    return true;
+  }
+  return false;
+}
+
+/** 디스코드 사이드바/레일/모바일탭바의 배지·미리보기만 인플레이스 교체 (채팅창/키보드 절대 안 건드림!) */
+function patchDiscordSidebarOnly() {
+  if (prefs?.uiStyle === 'apple') {
+    mountedAppleApi?.patchSidebar();
+    return;
+  }
+  if (!mountedSidebarNodes?.shell) return;
+  const dmRooms = state.rooms.filter((r) => r.type === 'dm');
+  const groupRooms = state.rooms.filter((r) => r.type === 'group');
+  const dmUnread = dmRooms.reduce((s, r) => s + (r.unreadCount || 0), 0);
+  const groupUnread = groupRooms.reduce((s, r) => s + (r.unreadCount || 0), 0);
+  updateTotalBadge();
+
+  const newRail = renderServerRail(dmUnread, groupRooms, groupUnread);
+  const newSidebar = renderChannelSidebar(dmRooms, groupRooms);
+  const newTabbar = renderMobileTabbar(dmUnread, groupUnread);
+
+  mountedSidebarNodes.rail.replaceWith(newRail);
+  mountedSidebarNodes.sidebar.replaceWith(newSidebar);
+  mountedSidebarNodes.tabbar.replaceWith(newTabbar);
+
+  mountedSidebarNodes.rail = newRail;
+  mountedSidebarNodes.sidebar = newSidebar;
+  mountedSidebarNodes.tabbar = newTabbar;
+}
+
+/** 메시지 목록 병합 + 낙관적 임시 메시지 중복 제거 (seq & clientMsgId 기준) */
+function mergeRoomMessages(roomId, incoming) {
+  const list = state.messagesByRoom[roomId] || (state.messagesByRoom[roomId] = []);
+  let addedOrUpdated = false;
+  let maxSeq = list.reduce((mx, m) => Math.max(mx, Number(m.seq || 0)), 0);
+
+  for (const m of incoming) {
+    const bySeqIdx = m.seq ? list.findIndex((x) => x.seq === m.seq) : -1;
+    const byClientIdx = m.clientMsgId
+      ? list.findIndex((x) => x.clientMsgId && x.clientMsgId === m.clientMsgId)
+      : -1;
+
+    if (bySeqIdx !== -1) {
+      // 기존 메시지 수정/삭제/반응 반영
+      const prevStr = JSON.stringify(list[bySeqIdx]);
+      Object.assign(list[bySeqIdx], m, { _pending: false, _failed: false });
+      if (JSON.stringify(list[bySeqIdx]) !== prevStr) addedOrUpdated = true;
+    } else if (byClientIdx !== -1) {
+      // 낙관적 전송 메시지가 sync로 먼저 돌아온 경우 중복 추가 대신 제자리 치환!
+      Object.assign(list[byClientIdx], m, { _pending: false, _failed: false });
+      addedOrUpdated = true;
+    } else {
+      list.push(m);
+      addedOrUpdated = true;
+    }
+    if (Number(m.seq || 0) > maxSeq) maxSeq = Number(m.seq);
+  }
+
+  // seq 기준 정렬 (임시 전송 중인 메시지는 맨 뒤 유지)
+  list.sort((a, b) => {
+    const sa = Number(a.seq || 0);
+    const sb = Number(b.seq || 0);
+    if (sa === 0 && sb === 0) return (a.createdAt || 0) - (b.createdAt || 0);
+    if (sa === 0) return 1;
+    if (sb === 0) return -1;
+    return sa - sb;
+  });
+
+  return { addedOrUpdated, maxSeq };
+}
+
+/** 서버에서 초기 데이터 로드 (방 목록, 친구 목록, 저장 공간) */
+async function loadInitialData() {
+  const [roomsRes, friendsRes, storageRes] = await Promise.all([
+    callApi('listRooms'),
+    callApi('listFriends'),
+    callApi('storageInfo'),
+  ]);
+
+  if (roomsRes.ok && roomsRes.data?.rooms) {
+    state.rooms = roomsRes.data.rooms;
+    for (const r of state.rooms) {
+      const reads = {};
+      for (const m of r.members || []) reads[m.userId] = m.lastReadSeq || 0;
+      state.memberReadByRoom[r.roomId] = reads;
+    }
+    if (syncEngine && roomsRes.data.userVer) syncEngine.knownUserVer = roomsRes.data.userVer;
+  }
+
+  if (friendsRes.ok && friendsRes.data?.friends) {
+    state.friends = friendsRes.data.friends;
+  }
+
+  if (storageRes.ok && storageRes.data) {
+    state.storage = storageRes.data;
+  }
+
+  // URL 해시에 #room/<id>가 있으면 알림 탭 진입 처리
+  const hashMatch = window.location.hash.match(/^#room\/(.+)$/);
+  if (hashMatch) {
+    const targetId = decodeURIComponent(hashMatch[1]);
+    if (state.rooms.some((r) => r.roomId === targetId)) {
+      await selectRoom(targetId, true);
+      return;
+    }
+  }
+
+  // 방이 있으면 첫 방을 기본 선택 (데스크톱)
+  if (!activeRoomId && state.rooms.length > 0 && window.innerWidth >= 768) {
+    await selectRoom(state.rooms[0].roomId, false);
+    return;
+  }
+
+  render();
+}
+
+/** 방 선택 + 히스토리 로드 + SyncEngine 대상 전환 */
+async function selectRoom(roomId, closeMobileNav = true, forceFullRender = false) {
+  const room = state.rooms.find((r) => r.roomId === roomId);
+  if (!room) return;
+
+  const isSameRoom = activeRoomId === roomId;
+  activeRoomId = roomId;
+  activeMode = room.type === 'group' ? 'groups' : 'home';
+  if (room.type === 'dm') homeView = 'dm';
+  if (closeMobileNav) mobileNavOpen = false;
+
+  notifySwActiveRoom(roomId, document.visibilityState === 'visible');
+
+  // IndexedDB 캐시된 메시지 먼저 표시 (오프라인 지원)
+  const cached = await kvGet(`msgs_${roomId}`, null);
+  if (cached && !state.messagesByRoom[roomId]) {
+    state.messagesByRoom[roomId] = cached;
+  }
+
+  // 다른 방으로 전환할 때만 전체 렌더 (같은 방 리프레시면 키보드 유지!)
+  if (!isSameRoom || forceFullRender || !patchActiveRoomMessages(roomId, false)) {
+    render();
+  }
+
+  const hist = await callApi('history', { roomId, limit: 50 });
+  if (hist.ok && hist.data?.messages) {
+    // 사용자가 history 대기 중 다른 방으로 이미 이동했다면 무시
+    if (activeRoomId !== roomId) return;
+
+    // 아직 전송 중인 임시 메시지가 있다면 보존하면서 서버 히스토리 병합
+    const pendingMsgs = (state.messagesByRoom[roomId] || []).filter((m) => m._pending);
+    state.messagesByRoom[roomId] = [...hist.data.messages];
+    if (pendingMsgs.length > 0) {
+      for (const pm of pendingMsgs) {
+        if (!state.messagesByRoom[roomId].some((x) => x.clientMsgId && x.clientMsgId === pm.clientMsgId)) {
+          state.messagesByRoom[roomId].push(pm);
+        }
+      }
+    }
+
+    await kvSet(`msgs_${roomId}`, hist.data.messages.slice(-50));
+    const maxSeq = hist.data.messages[hist.data.messages.length - 1]?.seq || 0;
+    if (syncEngine) {
+      syncEngine.setOpenRoom(roomId, maxSeq, hist.data.roomVer || 0);
+    }
+    scheduleMarkRead(roomId, maxSeq);
+
+    // 핵심 수정: history 응답 도착 시 전체 DOM을 날리지 않고 메시지 영역만 인플레이스 패치!
+    // → 처음 방에 들어가서 바로 입력창을 눌러도 키보드가 절대 내려가지 않음!
+    if (!patchActiveRoomMessages(roomId, true)) {
+      render();
+    }
+  }
+}
+
+/** 읽음 처리 0.4초 디바운스 */
+function scheduleMarkRead(roomId, seq) {
+  if (!roomId || !seq || document.visibilityState !== 'visible') return;
+  if (prefs && prefs.sendReadReceipts === false) return;
+  clearTimeout(markReadTimer);
+  markReadTimer = setTimeout(async () => {
+    const res = await callApi('markRead', { roomId, seq }, { retries: 1 });
+    if (res.ok) {
+      const room = state.rooms.find((r) => r.roomId === roomId);
+      if (room) room.unreadCount = 0;
+      if (!state.memberReadByRoom[roomId]) state.memberReadByRoom[roomId] = {};
+      state.memberReadByRoom[roomId][state.me.userId] = seq;
+      updateTotalBadge();
+      patchDiscordSidebarOnly();
+    }
+  }, 400);
+}
+
+/** SyncEngine 업데이트 핸들러 (키보드 보호를 위해 항상 인플레이스 패치 우선!) */
+function handleSyncUpdate(data, syncedRoomId) {
+  let sidebarChanged = false;
+  let messagesChanged = false;
+  let typingChanged = false;
+
+  if (data.rooms) {
+    const prevUnread = new Map(state.rooms.map((r) => [r.roomId, r.unreadCount || 0]));
+    state.rooms = data.rooms;
+    for (const r of state.rooms) {
+      const reads = {};
+      for (const m of r.members || []) reads[m.userId] = m.lastReadSeq || 0;
+      state.memberReadByRoom[r.roomId] = reads;
+
+      // 다른 방에 새 메시지 도착 시 인앱 배너 + 알림음
+      if (r.roomId !== activeRoomId && (r.unreadCount || 0) > (prevUnread.get(r.roomId) || 0) && !r.muted) {
+        if (!isQuietHoursNow(prefs)) {
+          if (prefs?.sound !== false) playChime(prefs?.soundStyle || 'chime');
+          if (prefs?.vibration !== false) vibrateDevice([100, 50, 100]);
+          showInAppBanner({
+            title: r.title,
+            body: prefs?.hidePreview ? '새 메시지가 도착했습니다' : r.lastMessagePreview || '새 메시지',
+            onClick: () => selectRoom(r.roomId, true),
+          });
+        }
+      }
+    }
+    sidebarChanged = true;
+  }
+
+  if (activeRoomId && syncedRoomId === activeRoomId && data.memberReads) {
+    const prevJson = JSON.stringify(state.memberReadByRoom[activeRoomId] || {});
+    state.memberReadByRoom[activeRoomId] = data.memberReads;
+    if (JSON.stringify(data.memberReads) !== prevJson) {
+      messagesChanged = true;
+    }
+  }
+
+  if (activeRoomId && syncedRoomId === activeRoomId && Array.isArray(data.typing)) {
+    const room = state.rooms.find((r) => r.roomId === activeRoomId);
+    const names = data.typing.map((uid) => {
+      const m = room?.members?.find((x) => x.userId === uid);
+      return m ? m.displayName : '상대방';
+    });
+    const prev = (state.typingByRoom[activeRoomId] || []).join(',');
+    if (prev !== names.join(',')) {
+      state.typingByRoom[activeRoomId] = names;
+      typingChanged = true;
+    }
+  }
+
+  if (activeRoomId && syncedRoomId === activeRoomId && Array.isArray(data.newMessages) && data.newMessages.length > 0) {
+    const { addedOrUpdated, maxSeq } = mergeRoomMessages(activeRoomId, data.newMessages);
+    if (syncEngine && maxSeq > 0) syncEngine.lastSeq = Math.max(syncEngine.lastSeq, maxSeq);
+    const list = state.messagesByRoom[activeRoomId] || [];
+    kvSet(`msgs_${activeRoomId}`, list.slice(-50));
+    scheduleMarkRead(activeRoomId, maxSeq);
+    if (addedOrUpdated) {
+      messagesChanged = true;
+      // 현재 방에 상대방의 새 메시지가 도착했을 때 가벼운 알림음
+      const hasOtherNew = data.newMessages.some((m) => m.senderId !== state.me?.userId);
+      if (hasOtherNew && !isQuietHoursNow(prefs) && prefs?.sound !== false) {
+        playChime(prefs?.soundStyle || 'chime');
+      }
+    }
+  }
+
+  // 전체 DOM 파괴 없이 필요한 영역만 인플레이스 갱신!
+  if (messagesChanged) {
+    if (!patchActiveRoomMessages(activeRoomId, false)) {
+      render();
+      return;
+    }
+  }
+  if (typingChanged) {
+    patchActiveRoomTyping(activeRoomId);
+  }
+  if (sidebarChanged && !messagesChanged) {
+    if (activeRoomId && (mountedChatApi || mountedAppleApi)) {
+      patchDiscordSidebarOnly();
+    } else {
+      render();
+    }
+  }
+}
+
+/** 메인 렌더링 (방 전환 / 로그인 / 디자인 스타일 변경 등 구조 전환 시에만 호출) */
+function render() {
+  const app = document.getElementById('app');
+  if (!app) return;
+  app.innerHTML = '';
+  mountedChatApi = null;
+  mountedAppleApi = null;
+  mountedSidebarNodes = null;
+
+  if (!state.me) {
+    app.appendChild(
+      renderAuthScreen({
+        onLoginSuccess: async (user) => {
+          state.me = user;
+          startRealtimeSync();
+          await loadInitialData();
+          if (prefs?.notifications) {
+            ensurePushSynced({ silent: true });
+          }
+        },
+      })
+    );
+    return;
+  }
+
+  // 애플(iOS / iMessage) 디자인 모드 분기
+  if (prefs?.uiStyle === 'apple') {
+    updateTotalBadge();
+    const appleShell = renderAppleApp({
+      state,
+      prefs,
+      activeRoomId,
+      draftByRoom,
+      onDraftChange: (rid, val) => {
+        draftByRoom[rid] = val;
+      },
+      onSelectRoom: (rid) => selectRoom(rid, true),
+      onCloseRoom: () => {
+        activeRoomId = null;
+        notifySwActiveRoom(null, document.visibilityState === 'visible');
+        if (syncEngine) syncEngine.setOpenRoom(null, 0, 0);
+        render();
+      },
+      onOpenDm: async (f) => {
+        const res = await callApi('openDm', { targetUserId: f.userId });
+        if (!res.ok) return showToast(res.error?.message || 'DM 생성 실패');
+        await loadInitialData();
+        await selectRoom(res.data.roomId, true);
+      },
+      onTypingChange: (rid, isTyping) => {
+        callApi('typing', { roomId: rid, isTyping }, { retries: 0 });
+      },
+      onSendMessage: (rid, text, replyToSeq) => sendTextMessage(rid, text, replyToSeq),
+      onFileUploaded: (rid, msg) => {
+        mergeRoomMessages(rid, [{ ...msg, senderName: state.me.displayName }]);
+        if (!patchActiveRoomMessages(rid, true)) render();
+      },
+      onReact: async (rid, seq, emoji) => {
+        await callApi('react', { roomId: rid, seq, emoji });
+        await selectRoom(rid, false);
+      },
+      onOpenAddFriend: () => openAddFriendModal(),
+      onOpenCreateGroup: () => openCreateGroupModal(),
+      onOpenSettings: () => openSettingsModal(),
+      onSwitchToDiscord: async () => {
+        prefs = await savePrefs({ uiStyle: 'discord' });
+        showToast('디스코드 스타일로 전환했습니다');
+        render();
+      },
+    });
+    mountedAppleApi = appleShell._appleApi;
+    app.appendChild(appleShell);
+    return;
+  }
+
+  const dmRooms = state.rooms.filter((r) => r.type === 'dm');
+  const groupRooms = state.rooms.filter((r) => r.type === 'group');
+  const dmUnread = dmRooms.reduce((s, r) => s + (r.unreadCount || 0), 0);
+  const groupUnread = groupRooms.reduce((s, r) => s + (r.unreadCount || 0), 0);
+  updateTotalBadge();
+
+  const shell = el('div', { className: `discord-shell ${mobileNavOpen ? 'mobile-nav-open' : ''}` });
+
+  const rail = renderServerRail(dmUnread, groupRooms, groupUnread);
+  const sidebar = renderChannelSidebar(dmRooms, groupRooms);
+  shell.appendChild(rail);
+  shell.appendChild(sidebar);
+
+  const activeRoom = state.rooms.find((r) => r.roomId === activeRoomId);
+  if (!activeRoom || (activeMode === 'home' && homeView === 'friends')) {
+    shell.appendChild(renderFriendsMain());
+  } else {
+    const msgs = state.messagesByRoom[activeRoom.roomId] || [];
+    const other = activeRoom.type === 'dm' ? activeRoom.members.find((m) => m.userId !== state.me.userId) : null;
+    const chatStage = renderDiscordChat({
+      state,
+      prefs,
+      channel: {
+        roomId: activeRoom.roomId,
+        kind: activeRoom.type,
+        name: activeRoom.title,
+        topic: activeRoom.type === 'group' ? `멤버 ${activeRoom.members.length}명` : '',
+        presence: 'online',
+        userId: other?.userId || activeRoom.roomId,
+        typingUsers: state.typingByRoom[activeRoom.roomId] || [],
+      },
+      messages: msgs,
+      members: activeRoom.members || [],
+      showMembers,
+      initialDraft: draftByRoom[activeRoom.roomId] || '',
+      onDraftChange: (rid, val) => {
+        draftByRoom[rid] = val;
+      },
+      onToggleMembers: () => {
+        showMembers = !showMembers;
+        render();
+      },
+      onOpenMobileNav: () => {
+        mobileNavOpen = true;
+        notifySwActiveRoom(null, document.visibilityState === 'visible');
+        render();
+      },
+      onTypingChange: (rid, isTyping) => {
+        callApi('typing', { roomId: rid, isTyping }, { retries: 0 });
+      },
+      onSendMessage: (rid, text, replyToSeq) => sendTextMessage(rid, text, replyToSeq),
+      onFileUploaded: (rid, msg) => {
+        mergeRoomMessages(rid, [{ ...msg, senderName: state.me.displayName }]);
+        if (!patchActiveRoomMessages(rid, true)) render();
+      },
+      onReact: async (rid, seq, emoji) => {
+        await callApi('react', { roomId: rid, seq, emoji });
+        await selectRoom(rid, false);
+      },
+      onEditMessage: async (rid, seq, newText) => {
+        const res = await callApi('editMessage', { roomId: rid, seq, text: newText });
+        if (!res.ok) return showToast(res.error?.message || '수정 실패');
+        showToast('메시지를 수정했어요');
+        await selectRoom(rid, false);
+      },
+      onDeleteMessage: async (rid, seq) => {
+        const res = await callApi('deleteMessage', { roomId: rid, seq });
+        if (!res.ok) return showToast(res.error?.message || '삭제 실패');
+        showToast('모두에게 삭제했어요');
+        await selectRoom(rid, false);
+      },
+    });
+    mountedChatApi = chatStage._chatApi;
+    shell.appendChild(chatStage);
+  }
+
+  const tabbar = renderMobileTabbar(dmUnread, groupUnread);
+  shell.appendChild(tabbar);
+  app.appendChild(shell);
+
+  mountedSidebarNodes = {
+    shell,
+    rail,
+    sidebar,
+    tabbar,
+    statusEl: sidebar.querySelector('.user-panel-status'),
+  };
+}
+
+/** 1열: 서버 레일 */
+function renderServerRail(dmUnread, groupRooms, groupUnread) {
+  const rail = el('nav', { className: 'server-rail', 'aria-label': '서버 목록' });
+
+  rail.appendChild(
+    el(
+      'div',
+      { className: `rail-item-wrap ${activeMode === 'home' ? 'active' : ''} ${dmUnread > 0 ? 'has-unread' : ''}` },
+      el('span', { className: 'rail-pill' }),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'rail-btn',
+          title: '다이렉트 메시지 & 친구',
+          onClick: () => {
+            activeMode = 'home';
+            homeView = 'friends';
+            render();
+          },
+        },
+        el('img', { src: 'assets/app-icon/icon-192.png', alt: 'Echo 홈' }),
+        dmUnread > 0 ? el('span', { className: 'rail-badge', text: dmUnread > 99 ? '99+' : String(dmUnread) }) : null
+      )
+    )
+  );
+
+  rail.appendChild(el('div', { className: 'rail-sep' }));
+
+  rail.appendChild(
+    el(
+      'div',
+      { className: `rail-item-wrap ${activeMode === 'groups' ? 'active' : ''} ${groupUnread > 0 ? 'has-unread' : ''}` },
+      el('span', { className: 'rail-pill' }),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'rail-btn',
+          title: '그룹 채널',
+          onClick: () => {
+            activeMode = 'groups';
+            if (groupRooms.length > 0 && !groupRooms.some((r) => r.roomId === activeRoomId)) {
+              selectRoom(groupRooms[0].roomId, false);
+            } else {
+              render();
+            }
+          },
+        },
+        'G',
+        groupUnread > 0 ? el('span', { className: 'rail-badge', text: String(groupUnread) }) : null
+      )
+    )
+  );
+
+  rail.appendChild(
+    el(
+      'div',
+      { className: 'rail-item-wrap' },
+      el('span', { className: 'rail-pill' }),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'rail-btn add-btn',
+          title: '새 그룹방 만들기',
+          onClick: () => openCreateGroupModal(),
+        },
+        icon('plus')
+      )
+    )
+  );
+
+  return rail;
+}
+
+/** 2열: 채널 / DM 사이드바 */
+function renderChannelSidebar(dmRooms, groupRooms) {
+  const sidebar = el('aside', { className: 'channel-sidebar' });
+
+  if (activeMode === 'home') {
+    sidebar.appendChild(
+      el(
+        'div',
+        { className: 'sidebar-header' },
+        el(
+          'button',
+          { type: 'button', className: 'sidebar-search-btn', onClick: () => openAddFriendModal() },
+          icon('search', 'icon icon-sm'),
+          '아이디로 친구 추가'
+        )
+      )
+    );
+
+    const list = el('div', { className: 'sidebar-list scroll-y' });
+    list.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: `channel-row ${homeView === 'friends' ? 'active' : ''}`,
+          onClick: () => {
+            homeView = 'friends';
+            activeRoomId = null;
+            mobileNavOpen = false;
+            notifySwActiveRoom(null, document.visibilityState === 'visible');
+            render();
+          },
+        },
+        icon('friends'),
+        el('span', { className: 'channel-row-name', text: `친구 (${state.friends.length})` })
+      )
+    );
+
+    list.appendChild(
+      el(
+        'div',
+        { className: 'sidebar-category' },
+        el('span', { text: '다이렉트 메시지' }),
+        el(
+          'button',
+          { type: 'button', className: 'icon-btn', style: { minWidth: '22px', minHeight: '22px' }, onClick: () => openAddFriendModal() },
+          icon('plus', 'icon icon-sm')
+        )
+      )
+    );
+
+    for (const r of dmRooms) {
+      const other = r.members.find((m) => m.userId !== state.me.userId);
+      list.appendChild(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: `channel-row ${homeView === 'dm' && activeRoomId === r.roomId ? 'active' : ''} ${r.unreadCount > 0 ? 'unread' : ''}`,
+            onClick: () => selectRoom(r.roomId, true),
+          },
+          avatarEl({ id: other?.userId || r.roomId, name: r.title, size: 'sm', presence: 'online' }),
+          el(
+            'div',
+            { style: { flex: '1', minWidth: '0' } },
+            el('div', { className: 'channel-row-name', text: r.title }),
+            el('div', { className: 'channel-row-sub', text: r.lastMessagePreview || '대화를 시작해 보세요' })
+          ),
+          r.unreadCount > 0 ? el('span', { className: 'badge', text: r.unreadCount > 99 ? '99+' : String(r.unreadCount) }) : null
+        )
+      );
+    }
+    sidebar.appendChild(list);
+  } else {
+    sidebar.appendChild(
+      el(
+        'div',
+        { className: 'sidebar-header' },
+        el('span', { text: 'Echo 그룹 채널' }),
+        el('button', { type: 'button', className: 'icon-btn', title: '새 그룹방', onClick: () => openCreateGroupModal() }, icon('plus', 'icon icon-sm'))
+      )
+    );
+
+    const list = el('div', { className: 'sidebar-list scroll-y' });
+    list.appendChild(el('div', { className: 'sidebar-category' }, el('span', { text: '텍스트 채널' })));
+
+    if (groupRooms.length === 0) {
+      list.appendChild(
+        el('div', { style: { padding: '14px 10px', fontSize: '13px', color: 'var(--text-secondary)' }, text: '아직 그룹 채널이 없어요. + 버튼으로 만들어 보세요!' })
+      );
+    }
+    for (const r of groupRooms) {
+      list.appendChild(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: `channel-row ${activeRoomId === r.roomId ? 'active' : ''} ${r.unreadCount > 0 ? 'unread' : ''}`,
+            onClick: () => selectRoom(r.roomId, true),
+          },
+          el('span', { className: 'channel-hash', text: '#' }),
+          el('span', { className: 'channel-row-name', text: r.title }),
+          r.unreadCount > 0 ? el('span', { className: 'badge', text: String(r.unreadCount) }) : null
+        )
+      );
+    }
+    sidebar.appendChild(list);
+  }
+
+  // 하단 내 상태 바
+  const isAdmin = state.me?.role === 'admin' || String(state.me?.loginId || '').toLowerCase() === 'lsj0503';
+  sidebar.appendChild(
+    el(
+      'div',
+      { className: 'user-panel' },
+      avatarEl({ id: state.me.userId, name: state.me.displayName, size: 'sm', presence: 'online' }),
+      el(
+        'div',
+        { className: 'user-panel-info', onClick: () => openSettingsModal('profile') },
+        el(
+          'div',
+          { className: 'user-panel-name' },
+          state.me.displayName,
+          isAdmin ? el('span', { className: 'admin-badge', text: '관리자' }) : null
+        ),
+        el('div', {
+          className: 'user-panel-status',
+          text: connectionStatus === 'reconnecting' ? '연결 중…' : `@${state.me.loginId}`,
+        })
+      ),
+      el('button', { type: 'button', className: 'icon-btn', 'aria-label': '설정', onClick: () => openSettingsModal() }, icon('settings'))
+    )
+  );
+
+  return sidebar;
+}
+
+/** 친구 관리 메인 화면 */
+function renderFriendsMain() {
+  const stage = el('div', { className: 'main-stage' });
+  stage.append(
+    el(
+      'header',
+      { className: 'chat-topbar' },
+      el('button', { type: 'button', className: 'icon-btn mobile-only', onClick: () => { mobileNavOpen = true; render(); } }, icon('back')),
+      icon('friends'),
+      el('span', { className: 'chat-topbar-name', style: { flex: '1' }, text: `친구 (${state.friends.length})` }),
+      el('button', {
+        type: 'button',
+        className: 'btn btn-primary',
+        style: { minHeight: '30px', padding: '0 12px', background: 'var(--success)' },
+        text: '친구 추가',
+        onClick: () => openAddFriendModal(),
+      })
+    ),
+    el(
+      'div',
+      { className: 'scroll-y', style: { flex: '1', padding: '16px 20px' } },
+      state.friends.length === 0
+        ? el(
+            'div',
+            { style: { textAlign: 'center', padding: '48px 16px', color: 'var(--text-secondary)' } },
+            el('img', { src: 'assets/illustrations/empty-friends.svg', style: { width: '140px', margin: '0 auto 12px' } }),
+            el('div', { style: { fontWeight: '700', color: 'var(--text-strong)', marginBottom: '4px' }, text: '아직 친구가 없어요' }),
+            el('div', { style: { fontSize: '13.5px' }, text: '오른쪽 위 "친구 추가" 버튼으로 아이디를 입력해 대화를 시작해 보세요.' })
+          )
+        : el(
+            'div',
+            { className: 'list-card' },
+            state.friends.map((f) =>
+              el(
+                'div',
+                { className: 'list-row pressable' },
+                avatarEl({ id: f.userId, name: f.displayName, size: 'md', presence: 'online' }),
+                el(
+                  'div',
+                  { className: 'list-row-main' },
+                  el('div', { className: 'list-row-title', text: f.displayName }),
+                  el('div', { className: 'list-row-sub', text: `${f.statusMessage || ''} @${f.loginId}`.trim() })
+                ),
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-primary',
+                  style: { minHeight: '32px', padding: '0 12px', fontSize: '13px' },
+                  text: '1:1 채팅',
+                  onClick: async () => {
+                    const res = await callApi('openDm', { targetUserId: f.userId });
+                    if (!res.ok) return showToast(res.error?.message || 'DM 생성 실패');
+                    await loadInitialData();
+                    await selectRoom(res.data.roomId, true);
+                  },
+                })
+              )
+            )
+          )
+    )
+  );
+  return stage;
+}
+
+/** 모바일 하단 4탭바 */
+function renderMobileTabbar(dmUnread, groupUnread) {
+  return el(
+    'nav',
+    { className: 'mobile-tabbar', 'aria-label': '모바일 메뉴' },
+    el(
+      'button',
+      {
+        type: 'button',
+        className: `mobile-tab-btn ${activeMode === 'groups' ? 'active' : ''}`,
+        onClick: () => {
+          activeMode = 'groups';
+          render();
+        },
+      },
+      icon('chat'),
+      groupUnread > 0 ? `채널 (${groupUnread})` : '채널'
+    ),
+    el(
+      'button',
+      {
+        type: 'button',
+        className: `mobile-tab-btn ${activeMode === 'home' && homeView === 'dm' ? 'active' : ''}`,
+        onClick: () => {
+          activeMode = 'home';
+          homeView = 'dm';
+          render();
+        },
+      },
+      icon('chat-fill'),
+      dmUnread > 0 ? `메시지 (${dmUnread})` : '메시지'
+    ),
+    el(
+      'button',
+      {
+        type: 'button',
+        className: `mobile-tab-btn ${activeMode === 'home' && homeView === 'friends' ? 'active' : ''}`,
+        onClick: () => {
+          activeMode = 'home';
+          homeView = 'friends';
+          mobileNavOpen = false;
+          render();
+        },
+      },
+      icon('friends'),
+      '친구'
+    ),
+    el(
+      'button',
+      { type: 'button', className: 'mobile-tab-btn', onClick: () => openSettingsModal() },
+      icon('settings'),
+      '설정'
+    )
+  );
+}
+
+/** 확장 사용자 설정 모달 열기 */
+function openSettingsModal(initialTab) {
+  openExpandedSettingsModal({
+    state,
+    initialTab,
+    getPrefs: () => prefs,
+    onPrefsUpdated: (next, opts = {}) => {
+      prefs = next;
+      if (opts.updateSyncSpeed && syncEngine) {
+        syncEngine.setSyncSpeed(next.syncSpeed);
+      }
+      if (opts.rebuildLayout) {
+        render();
+      } else if (opts.patchChatPrefs) {
+        mountedChatApi?.patchPrefs(next);
+        mountedAppleApi?.patchPrefs(next);
+      }
+    },
+    onProfileUpdated: () => {
+      patchDiscordSidebarOnly();
+    },
+    onStorageRefresh: async () => {
+      const storageRes = await callApi('storageInfo');
+      if (storageRes.ok && storageRes.data) state.storage = storageRes.data;
+    },
+    onLogout: async () => {
+      await callApi('logout');
+      await doLocalLogout();
+    },
+    onLogoutAll: async () => {
+      await callApi('logoutAll');
+      await doLocalLogout();
+    },
+  });
+}
+
+async function doLocalLogout() {
+  syncEngine?.stop();
+  await setToken(null);
+  state.me = null;
+  state.rooms = [];
+  state.friends = [];
+  activeRoomId = null;
+  notifySwActiveRoom(null, false);
+  showToast('로그아웃되었습니다');
+  render();
+}
+
+/** 아이디로 친구 추가 모달 */
+function openAddFriendModal() {
+  let close;
+  const input = el('input', { className: 'input-pill', placeholder: '친구 아이디 정확히 입력 (예: echo_bob)' });
+  const form = el(
+    'form',
+    {
+      className: 'field-group',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        const id = input.value.trim().toLowerCase();
+        if (!id) return showToast('아이디를 입력해 주세요');
+        const res = await callApi('addFriend', { loginId: id });
+        if (!res.ok) return showToast(res.error?.message || '친구를 찾을 수 없습니다');
+        showToast(`${res.data.friend.displayName}님을 친구로 추가했어요!`);
+        close();
+        await loadInitialData();
+      },
+    },
+    input,
+    el('button', { type: 'submit', className: 'btn btn-primary btn-block', text: '친구 추가' })
+  );
+  close = openSheet({ title: '아이디로 친구 추가', content: form });
+}
+
+/** 새 그룹방 만들기 모달 */
+function openCreateGroupModal() {
+  let close;
+  const titleInput = el('input', { className: 'input-pill', placeholder: '그룹 채널 이름 (예: 우리 팀)' });
+  const selected = new Set();
+  const list = el(
+    'div',
+    { className: 'list-card', style: { maxHeight: '220px', overflowY: 'auto' } },
+    state.friends.length === 0
+      ? el('div', { style: { padding: '14px', fontSize: '13px', color: 'var(--text-secondary)' }, text: '먼저 친구를 추가해 주세요.' })
+      : state.friends.map((f) => {
+          const chk = el('input', { type: 'checkbox' });
+          chk.onchange = () => {
+            if (chk.checked) selected.add(f.userId);
+            else selected.delete(f.userId);
+          };
+          return el(
+            'label',
+            { className: 'list-row pressable', style: { cursor: 'pointer' } },
+            chk,
+            avatarEl({ id: f.userId, name: f.displayName, size: 'sm' }),
+            el('div', { className: 'list-row-main', text: `${f.displayName} (@${f.loginId})` })
+          );
+        })
+  );
+  const form = el(
+    'form',
+    {
+      className: 'field-group',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        if (selected.size === 0) return showToast('최소 1명의 친구를 선택해 주세요');
+        const res = await callApi('createGroup', {
+          title: titleInput.value.trim() || '새 그룹 채널',
+          memberIds: [...selected],
+        });
+        if (!res.ok) return showToast(res.error?.message || '그룹 생성 실패');
+        close();
+        await loadInitialData();
+        await selectRoom(res.data.roomId, true);
+      },
+    },
+    titleInput,
+    list,
+    el('button', { type: 'submit', className: 'btn btn-primary btn-block', text: '그룹 채널 만들기' })
+  );
+  close = openSheet({ title: '새 그룹 채널 만들기', content: form });
+}
+
+/** 공통 메시지 전송 (낙관적 UI + 인플레이스 패치 → 키보드 절대 안 꺼짐!) */
+async function sendTextMessage(rid, text, replyToSeq) {
+  const list = state.messagesByRoom[rid] || (state.messagesByRoom[rid] = []);
+  const clientMsgId = crypto.randomUUID ? crypto.randomUUID() : `cid_${Date.now()}_${Math.random()}`;
+  const tempMsg = {
+    seq: 0,
+    clientMsgId,
+    senderId: state.me.userId,
+    senderName: state.me.displayName,
+    type: 'text',
+    text,
+    replyToSeq,
+    createdAt: Date.now(),
+    reactions: [],
+    _pending: true,
+  };
+  list.push(tempMsg);
+
+  const targetRoom = state.rooms.find((r) => r.roomId === rid);
+  if (targetRoom) {
+    targetRoom.lastMessagePreview = text.slice(0, 80);
+    targetRoom.lastMessageAt = tempMsg.createdAt;
+  }
+
+  // 전체 DOM 재빌드 없이 메시지 영역만 즉시 패치 (키보드 유지!)
+  if (!patchActiveRoomMessages(rid, true)) render();
+
+  const res = await callApi('send', { roomId: rid, type: 'text', text, clientMsgId, replyToSeq });
+  if (res.ok && res.data?.message) {
+    mergeRoomMessages(rid, [{ ...res.data.message, senderName: state.me.displayName }]);
+    if (syncEngine && res.data.roomVer) syncEngine.knownRoomVer = res.data.roomVer;
+    if (syncEngine && res.data.message.seq) {
+      syncEngine.lastSeq = Math.max(syncEngine.lastSeq, res.data.message.seq);
+      syncEngine.touch();
+    }
+    kvSet(`msgs_${rid}`, (state.messagesByRoom[rid] || []).slice(-50));
+  } else {
+    tempMsg._pending = false;
+    tempMsg._failed = true;
+    showToast(res.error?.message || '전송에 실패했습니다');
+  }
+
+  if (!patchActiveRoomMessages(rid, false)) render();
+}
+
+function startRealtimeSync() {
+  if (syncEngine) syncEngine.stop();
+  syncEngine = new SyncEngine(handleSyncUpdate, prefs?.syncSpeed || 'fast');
+  syncEngine.start();
+}
+
+// 가로 너비가 실제로 브레이크포인트를 넘을 때만 리사이즈 처리
+// (모바일 키보드 열림/닫힘으로 세로 높이만 변할 때는 절대 render() 호출 안 함!)
+window.addEventListener('resize', () => {
+  const nextW = window.innerWidth;
+  if (nextW === lastWindowWidth) return;
+  lastWindowWidth = nextW;
+  if (nextW < 768 && showMembers) {
+    showMembers = false;
+    render();
+  }
+});
+
+// 가시성 변화 시 서비스워커에 현재 방 상태 전달
+document.addEventListener('visibilitychange', () => {
+  notifySwActiveRoom(activeRoomId, document.visibilityState === 'visible');
+});
+
+/** 앱 부트스트랩 (자동 로그인 + 푸시 자동 재동기화) */
+async function init() {
+  setupVisualViewportSync();
+  initPwaInstallPrompt();
+
+  prefs = await loadPrefs();
+  setCustomGasUrl(prefs.customGasUrl || '');
+  applyPrefsToDom(prefs);
+
+  setPrefsProvider(() => prefs);
+  setNotificationRoomHandler((rid) => selectRoom(rid, true));
+  setPushReceivedHandler(() => {
+    // 푸시 수신 즉시 동기화 실행 → 메시지가 대기 시간 없이 바로 표시됨!
+    syncEngine?.syncNow(true);
+  });
+
+  await registerServiceWorker();
+  syncPrefsToSw(prefs);
+
+  const token = await getToken();
+  if (token) {
+    const meRes = await callApi('me', {}, { retries: 1 });
+    if (meRes.ok && meRes.data?.user) {
+      state.me = meRes.data.user;
+      startRealtimeSync();
+      await loadInitialData();
+      // 이미 알림 권한이 허용되어 있다면 백그라운드 푸시 토큰을 조용히 최신화 + 포그라운드 리스너 복구
+      if (prefs.notifications) {
+        ensurePushSynced({ silent: true });
+      }
+      return;
+    } else {
+      await setToken(null);
+    }
+  }
+  render();
+}
+
+init();

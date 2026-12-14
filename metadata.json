@@ -1,0 +1,6 @@
+{
+  "name": "Echo Messenger",
+  "description": "Google Apps Script 및 Google Drive 연동 실시간 웹 메신저 (PWA)",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
