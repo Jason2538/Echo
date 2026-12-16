@@ -1,11 +1,26 @@
 /**
- * Echo 메신저 메인 애플리케이션 — Cloud SQL(PostgreSQL) + Firebase Auth + SSE 초고속 실시간 동기화
+ * Echo 메신저 메인 애플리케이션 — 듀얼 모드(Cloud SQL + SSE / GitHub Pages + Firestore)
+ * - 순수 브라우저 ES 모듈 100% 호환 (빌드 도구 없이 정적 호스팅에서도 오류 없이 즉시 실행)
  * - 인플레이스 DOM 패치로 모바일·태블릿 키보드 깜빡임/사라짐 완전 방지
  * - VisualViewport 높이 동기화(--app-vh)로 가상 키보드 열림/닫힘 시 레이아웃 안정화
- * - 인증된 SSE 실시간 스트림(~10ms) + 낙관적 전송 중복 제거 + 0ms 로컬 스냅샷 복원
+ * - 부팅 안전장치(try/catch + 타임아웃)로 빈 화면 멈춤 원천 차단
  */
-import { auth, logOutFirebase } from '../src/lib/firebase.ts';
-import { callApi, connectRealtimeStream, onConnectionChange } from './api.js';
+import {
+  callApi,
+  connectRealtimeStream,
+  detectBackendMode,
+  getBackendModeSync,
+  getToken,
+  getTokenSync,
+  setToken,
+  setCustomGasUrl,
+  onConnectionChange,
+} from './api.js';
+import {
+  getCurrentFirebaseUser,
+  waitForFirebaseAuthReady,
+  logOutFirebase,
+} from './firebase-client.js';
 import { SyncEngine } from './sync.js';
 import { loadPrefs, loadPrefsSync, savePrefs, applyPrefsToDom, kvGet, kvGetSync, kvSet, kvDel } from './store.js';
 import {
@@ -41,11 +56,51 @@ import {
   promptPwaInstall,
   onPwaInstallStateChange,
 } from './push.js';
+import {
+  initRealtimeEngine,
+  isRealtimeConnected,
+  onRealtimeStatusChange,
+  subscribeRealtimeRoom,
+  unsubscribeRealtimeRoom,
+  subscribeRealtimeInbox,
+  stopRealtimeEngine,
+  publishRealtimeMessage,
+  confirmRealtimeMessage,
+  publishRealtimeTyping,
+  publishRealtimeRead,
+  publishRealtimeRoomEvent,
+  syncUserDirectoryProfile,
+  syncKnownUsersToDirectory,
+  subscribeAdminBroadcast,
+  subscribeMyAdminAccountState,
+} from './realtime-fb.js';
+
+function normalizeAccount(u) {
+  if (!u || typeof u !== 'object') return u;
+  const lid = String(u.loginId || '').toLowerCase();
+  const isTargetAdmin = lid === 'lee0503' || lid === 'lsj0503';
+  if (!isTargetAdmin && u.displayName !== '이서준') return u;
+  return {
+    ...u,
+    loginId: isTargetAdmin ? 'lsj0503' : u.loginId,
+    displayName: !u.displayName || u.displayName === '이서준' ? 'ㅇㅅㅈ' : u.displayName,
+    role: isTargetAdmin ? 'admin' : u.role || 'member',
+  };
+}
+
+function normalizeRooms(rooms) {
+  return (rooms || []).map((r) => {
+    const members = (r.members || []).map((m) => normalizeAccount(m));
+    const title = r.title === '이서준' ? 'ㅇㅅㅈ' : r.title;
+    return { ...r, title, members };
+  });
+}
 
 let prefs = null;
 let syncEngine = null;
 let stopSseStream = null;
 let sseConnected = false;
+let currentBackendMode = getBackendModeSync();
 let connectionStatus = 'online';
 
 const state = {
@@ -58,28 +113,22 @@ const state = {
   storage: { usedBytes: 0, limitBytes: 15 * 1024 * 1024 * 1024 },
 };
 
-// 방별 타이핑 상태 및 자동 만료 타이머
 const typingTimersByRoom = new Map();
-
-// 방별 임시 입력 내용 (키보드/화면 전환 시에도 입력 중인 글 보존)
 const draftByRoom = {};
 
-// 현재 선택된 뷰
-let activeMode = 'home'; // 'home' (DM & 친구) | 'groups' (그룹 서버)
-let homeView = 'friends'; // 'friends' | 'dm'
+let activeMode = 'home';
+let homeView = 'friends';
 let activeRoomId = null;
 let showMembers = window.innerWidth >= 1024;
 let mobileNavOpen = window.innerWidth < 768;
 let markReadTimer = null;
 
-// 현재 마운트된 채팅 뷰 핸들 (키보드/입력창 파괴 없이 인플레이스 업데이트!)
 let mountedChatApi = null;
 let mountedAppleApi = null;
 let mountedSidebarNodes = null;
 let lastWindowWidth = window.innerWidth;
 let pushBannerDismissed = false;
 
-// 같은 기기 내 여러 탭/창 간 초저지연(<5ms) 메시지 동기화 채널
 const realtimeChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('echo_realtime_v2') : null;
 if (realtimeChannel) {
   realtimeChannel.onmessage = (ev) => {
@@ -92,7 +141,6 @@ if (realtimeChannel) {
 
 const hydratedRoomsFromCache = new Set();
 
-/** 방별 로컬 메시지 캐시를 0ms 동기 복원 */
 function hydrateRoomCacheSync(roomId) {
   if (!roomId || hydratedRoomsFromCache.has(roomId)) return;
   hydratedRoomsFromCache.add(roomId);
@@ -102,7 +150,16 @@ function hydrateRoomCacheSync(roomId) {
   }
 }
 
-/** 실시간 SSE / 푸시 / 탭 브로드캐스트로 도착한 메시지를 즉시 반영 */
+function getRoomRecipientIds(roomId) {
+  const room = state.rooms.find((r) => String(r.roomId) === String(roomId));
+  if (!room?.members) return [];
+  return room.members.map((m) => m.userId).filter((uid) => uid && String(uid) !== String(state.me?.userId));
+}
+
+function isAnyRealtimeActive() {
+  return currentBackendMode === 'cloudsql' ? sseConnected : isRealtimeConnected();
+}
+
 function injectInstantMessage(roomId, rawMsg, { fromPush = false } = {}) {
   if (!roomId || !rawMsg) return false;
   hydrateRoomCacheSync(roomId);
@@ -136,20 +193,18 @@ function injectInstantMessage(roomId, rawMsg, { fromPush = false } = {}) {
     patchDiscordSidebarOnly();
   }
 
-  if (fromPush && syncEngine && !sseConnected) {
+  if (fromPush && syncEngine && !isAnyRealtimeActive()) {
     syncEngine.syncNow(false);
   }
   return addedOrUpdated;
 }
 
-/** 방별 타이핑 사용자 추가/제거 + 4.5초 자동 만료 */
 function updateTypingState(roomId, userId, displayName, isTyping) {
   let roomMap = typingTimersByRoom.get(roomId);
   if (!roomMap) {
     roomMap = new Map();
     typingTimersByRoom.set(roomId, roomMap);
   }
-
   const prev = roomMap.get(userId);
   if (prev?.timer) clearTimeout(prev.timer);
 
@@ -168,13 +223,13 @@ function updateTypingState(roomId, userId, displayName, isTyping) {
   patchActiveRoomTyping(roomId);
 }
 
-/** 인증된 SSE 실시간 스트림 시작 (~10ms 지연) */
+/** Cloud SQL 모드 전용 SSE 스트림 */
 function startSseStream() {
   if (stopSseStream) {
     stopSseStream();
     stopSseStream = null;
   }
-  if (!state.me) return;
+  if (!state.me || currentBackendMode !== 'cloudsql') return;
 
   stopSseStream = connectRealtimeStream({
     onStatus: (connected) => {
@@ -188,8 +243,7 @@ function startSseStream() {
           const rid = String(evt.roomId || '');
           const msg = evt.message;
           if (!rid || !msg) return;
-          const hasRoom = state.rooms.some((r) => String(r.roomId) === rid);
-          if (!hasRoom) {
+          if (!state.rooms.some((r) => String(r.roomId) === rid)) {
             await loadInitialData({ background: true });
           }
           const added = injectInstantMessage(rid, msg, { fromPush: false });
@@ -222,8 +276,7 @@ function startSseStream() {
           hydrateRoomCacheSync(rid);
           const { addedOrUpdated } = mergeRoomMessages(rid, [msg]);
           if (addedOrUpdated) {
-            const list = state.messagesByRoom[rid] || [];
-            kvSet(`msgs_${rid}`, list.slice(-50));
+            kvSet(`msgs_${rid}`, (state.messagesByRoom[rid] || []).slice(-50));
             if (String(rid) === String(activeRoomId)) {
               if (!patchActiveRoomMessages(rid, false)) render();
             }
@@ -244,9 +297,7 @@ function startSseStream() {
           const cur = state.memberReadByRoom[rid] || (state.memberReadByRoom[rid] = {});
           if (seq > (cur[uid] || 0)) {
             cur[uid] = seq;
-            if (String(rid) === String(activeRoomId)) {
-              patchActiveRoomMessages(rid, false);
-            }
+            if (String(rid) === String(activeRoomId)) patchActiveRoomMessages(rid, false);
           }
           break;
         }
@@ -281,11 +332,150 @@ function startSseStream() {
   });
 }
 
-/** 로그인/방/친구 스냅샷 로컬 저장 (0ms 복원용) */
+/** GAS 정적 호스팅 모드 전용 Firestore 실시간 가속 연결 */
+function syncAdminDirectoryNow() {
+  if (currentBackendMode !== 'gas' || !state.me?.userId || !isRealtimeConnected()) return;
+  const pushOn =
+    typeof Notification !== 'undefined' &&
+    Notification.permission === 'granted' &&
+    prefs?.notifications !== false;
+  syncUserDirectoryProfile(state.me, { pushRegistered: pushOn, roomsCount: (state.rooms || []).length });
+  const known = [];
+  for (const f of state.friends || []) if (f?.userId) known.push(f);
+  for (const r of state.rooms || []) {
+    for (const m of r.members || []) if (m?.userId && m.userId !== state.me.userId) known.push(m);
+  }
+  if (known.length > 0) syncKnownUsersToDirectory(known);
+}
+
+function attachFirestoreInbox() {
+  if (currentBackendMode !== 'gas' || !state.me?.userId || !isRealtimeConnected()) return;
+  syncAdminDirectoryNow();
+
+  subscribeAdminBroadcast(state.me.userId, (bc) => {
+    const title = bc?.title || 'Echo 공지사항';
+    const body = bc?.body || '';
+    if (!body) return;
+    if (prefs?.sound !== false) playChime(prefs?.soundStyle || 'chime');
+    if (prefs?.vibration !== false) vibrateDevice([120, 60, 120]);
+    showInAppBanner({ title, body });
+  });
+
+  subscribeMyAdminAccountState(state.me.userId, async (u) => {
+    if (!state.me || String(u.userId) !== String(state.me.userId)) return;
+    if (u.deleted) {
+      showToast('관리자에 의해 계정이 정지되었습니다.');
+      await doLocalLogout(false);
+      return;
+    }
+    if (u.editedByAdmin) {
+      let changed = false;
+      if (u.displayName && u.displayName !== state.me.displayName) {
+        state.me.displayName = u.displayName;
+        changed = true;
+      }
+      if (u.loginId && u.loginId !== state.me.loginId) {
+        state.me.loginId = u.loginId;
+        changed = true;
+      }
+      if (u.role && u.role !== state.me.role) {
+        state.me.role = u.role;
+        changed = true;
+      }
+      if (changed) {
+        saveAppSnapshot();
+        patchDiscordSidebarOnly();
+      }
+    }
+  });
+
+  subscribeRealtimeInbox(state.me.userId, (evt) => {
+    if (!evt?.roomId || evt.senderId === state.me?.userId) return;
+    if (!state.rooms.some((r) => String(r.roomId) === String(evt.roomId))) {
+      loadInitialData({ background: true });
+      return;
+    }
+    const added = evt.message ? injectInstantMessage(evt.roomId, evt.message, { fromPush: false }) : false;
+    if (String(evt.roomId) !== String(activeRoomId) && added) {
+      const targetRoom = state.rooms.find((r) => String(r.roomId) === String(evt.roomId));
+      if (targetRoom && !targetRoom.muted && !isQuietHoursNow(prefs)) {
+        if (prefs?.sound !== false) playChime(prefs?.soundStyle || 'chime');
+        if (prefs?.vibration !== false) vibrateDevice([90, 40, 90]);
+        showInAppBanner({
+          title: targetRoom.title || evt.senderName || 'Echo',
+          body: prefs?.hidePreview ? '새 메시지가 도착했습니다' : evt.preview || '새 메시지',
+          onClick: () => selectRoom(evt.roomId, true),
+        });
+      }
+      updateTotalBadge();
+    }
+  });
+}
+
+function attachFirestoreRoom(roomId) {
+  if (currentBackendMode !== 'gas' || !roomId || !state.me?.userId || !isRealtimeConnected()) {
+    unsubscribeRealtimeRoom();
+    return;
+  }
+  let initialDone = false;
+  subscribeRealtimeRoom(roomId, state.me.userId, {
+    onMessages: (rid, msgs) => {
+      if (String(rid) !== String(activeRoomId)) return;
+      hydrateRoomCacheSync(rid);
+      const prevLen = (state.messagesByRoom[rid] || []).length;
+      const { addedOrUpdated, maxSeq } = mergeRoomMessages(rid, msgs);
+      if (addedOrUpdated) {
+        const list = state.messagesByRoom[rid] || [];
+        kvSet(`msgs_${rid}`, list.slice(-50));
+        const latest = list[list.length - 1];
+        if (syncEngine && maxSeq > 0) syncEngine.lastSeq = Math.max(syncEngine.lastSeq, maxSeq);
+        if (maxSeq > 0) scheduleMarkRead(rid, maxSeq);
+        if (!patchActiveRoomMessages(rid, false)) render();
+        if (initialDone && list.length > prevLen && latest && String(latest.senderId) !== String(state.me?.userId)) {
+          if (!isQuietHoursNow(prefs) && prefs?.sound !== false) playChime(prefs?.soundStyle || 'chime');
+        }
+      }
+      initialDone = true;
+    },
+    onTyping: (rid, names) => {
+      if (String(rid) !== String(activeRoomId)) return;
+      if ((state.typingByRoom[rid] || []).join(',') !== names.join(',')) {
+        state.typingByRoom[rid] = names;
+        patchActiveRoomTyping(rid);
+      }
+    },
+    onReads: (rid, readMap) => {
+      if (String(rid) !== String(activeRoomId)) return;
+      const cur = state.memberReadByRoom[rid] || (state.memberReadByRoom[rid] = {});
+      let changed = false;
+      for (const [uid, seq] of Object.entries(readMap)) {
+        if (seq > (cur[uid] || 0)) {
+          cur[uid] = seq;
+          changed = true;
+        }
+      }
+      if (changed) patchActiveRoomMessages(rid, false);
+    },
+    onRoomEvent: (rid) => {
+      if (String(rid) === String(activeRoomId)) selectRoom(rid, false);
+    },
+  });
+}
+
+onRealtimeStatusChange(({ connected }) => {
+  if (currentBackendMode !== 'gas') return;
+  syncEngine?.setRealtimeBacked(connected);
+  if (connected && state.me) {
+    attachFirestoreInbox();
+    if (activeRoomId) attachFirestoreRoom(activeRoomId);
+  }
+});
+
 function saveAppSnapshot() {
   if (!state.me) return;
   kvSet('app_snapshot', {
-    firebaseUid: auth.currentUser?.uid || '',
+    backendMode: currentBackendMode,
+    firebaseUid: currentBackendMode === 'cloudsql' ? getCurrentFirebaseUser()?.uid || '' : '',
     me: state.me,
     rooms: state.rooms.slice(0, 60),
     friends: state.friends.slice(0, 120),
@@ -293,23 +483,17 @@ function saveAppSnapshot() {
   });
 }
 
-/** 서비스워커 인박스에 쌓인 백그라운드 푸시 메시지를 즉시 반영 */
 async function drainAndApplyPushInbox({ triggerSync = false } = {}) {
   const pending = await drainPendingPushMessages();
   if (!pending.length) return 0;
   let count = 0;
   for (const pm of pending) {
-    if (pm?.roomId) {
-      if (injectInstantMessage(pm.roomId, pm, { fromPush: false })) count += 1;
-    }
+    if (pm?.roomId && injectInstantMessage(pm.roomId, pm, { fromPush: false })) count += 1;
   }
-  if (triggerSync && syncEngine) {
-    syncEngine.syncNow(false);
-  }
+  if (triggerSync && syncEngine) syncEngine.syncNow(false);
   return count;
 }
 
-/** 알림 클릭(OPEN_ROOM) 시 해당 방 + 알림 메시지를 즉시 표시 */
 async function openRoomFromNotification(roomId, pushMessage = null) {
   if (!roomId || !state.me) return;
   if (pushMessage && String(pushMessage.roomId) === String(roomId)) {
@@ -326,7 +510,6 @@ async function openRoomFromNotification(roomId, pushMessage = null) {
   drainAndApplyPushInbox({ triggerSync: false });
 }
 
-/** 알림 권한이 이미 허용되어 있으면 자동으로 백그라운드 푸시 토큰 동기화 */
 async function autoSyncPushIfPermitted() {
   if (typeof Notification === 'undefined') return;
   if (Notification.permission === 'granted' && !prefs?.notificationsUserDisabled) {
@@ -338,15 +521,12 @@ async function autoSyncPushIfPermitted() {
   }
 }
 
-/** 모바일/태블릿 가상 키보드 높이 추적 (DOM 재렌더링 없이 CSS 변수만 갱신) */
 function setupVisualViewportSync() {
   const applyHeight = () => {
     const vv = window.visualViewport;
     const h = vv ? vv.height : window.innerHeight;
     document.documentElement.style.setProperty('--app-vh', `${Math.round(h)}px`);
-    if (vv && vv.offsetTop > 0) {
-      window.scrollTo(0, 0);
-    }
+    if (vv && vv.offsetTop > 0) window.scrollTo(0, 0);
   };
   applyHeight();
   if (window.visualViewport) {
@@ -370,7 +550,6 @@ function updateTotalBadge() {
   return total;
 }
 
-/** 현재 활성 채팅방이 이미 마운트돼 있으면 키보드를 유지한 채 메시지만 인플레이스 갱신 */
 function patchActiveRoomMessages(roomId, forceBottom = false) {
   if (!roomId || String(roomId) !== String(activeRoomId)) return false;
   const room = state.rooms.find((r) => String(r.roomId) === String(roomId));
@@ -389,7 +568,6 @@ function patchActiveRoomMessages(roomId, forceBottom = false) {
   return false;
 }
 
-/** 현재 활성 채팅방 타이핑 표시만 인플레이스 갱신 */
 function patchActiveRoomTyping(roomId) {
   if (!roomId || String(roomId) !== String(activeRoomId)) return false;
   const typing = state.typingByRoom[roomId] || [];
@@ -404,7 +582,6 @@ function patchActiveRoomTyping(roomId) {
   return false;
 }
 
-/** 디스코드 사이드바/레일/모바일탭바의 배지·미리보기만 인플레이스 교체 (채팅창/키보드 보호) */
 function patchDiscordSidebarOnly() {
   if (prefs?.uiStyle === 'apple') {
     mountedAppleApi?.patchSidebar();
@@ -431,7 +608,6 @@ function patchDiscordSidebarOnly() {
   mountedSidebarNodes.statusEl = newSidebar.querySelector('.user-panel-status');
 }
 
-/** 메시지 목록 병합 + 낙관적 전송 중복 제거 */
 function mergeRoomMessages(roomId, incoming) {
   const list = state.messagesByRoom[roomId] || (state.messagesByRoom[roomId] = []);
   let addedOrUpdated = false;
@@ -447,12 +623,7 @@ function mergeRoomMessages(roomId, incoming) {
 
     if (bySeqIdx !== -1) {
       const prevStr = JSON.stringify(list[bySeqIdx]);
-      Object.assign(list[bySeqIdx], m, {
-        _pending: false,
-        _failed: false,
-        _fromNotification: false,
-        _fromRealtime: false,
-      });
+      Object.assign(list[bySeqIdx], m, { _pending: false, _failed: false, _fromNotification: false, _fromRealtime: false });
       if (JSON.stringify(list[bySeqIdx]) !== prevStr) addedOrUpdated = true;
     } else if (byClientIdx !== -1) {
       const prev = list[byClientIdx];
@@ -492,12 +663,7 @@ function mergeRoomMessages(roomId, incoming) {
           )
         : -1;
       if (notifIdx !== -1) {
-        Object.assign(list[notifIdx], m, {
-          _pending: false,
-          _failed: false,
-          _fromNotification: false,
-          _fromRealtime: false,
-        });
+        Object.assign(list[notifIdx], m, { _pending: false, _failed: false, _fromNotification: false, _fromRealtime: false });
       } else {
         list.push(m);
       }
@@ -518,7 +684,6 @@ function mergeRoomMessages(roomId, incoming) {
   return { addedOrUpdated, maxSeq };
 }
 
-/** 서버에서 초기 데이터 로드 (방 목록, 친구 목록, 저장 공간) */
 async function loadInitialData({ background = false } = {}) {
   const [roomsRes, friendsRes, storageRes] = await Promise.all([
     callApi('listRooms'),
@@ -527,7 +692,7 @@ async function loadInitialData({ background = false } = {}) {
   ]);
 
   if (roomsRes.ok && roomsRes.data?.rooms) {
-    state.rooms = roomsRes.data.rooms;
+    state.rooms = normalizeRooms(roomsRes.data.rooms);
     for (const r of state.rooms) {
       const reads = {};
       for (const m of r.members || []) reads[m.userId] = m.lastReadSeq || 0;
@@ -537,7 +702,7 @@ async function loadInitialData({ background = false } = {}) {
   }
 
   if (friendsRes.ok && friendsRes.data?.friends) {
-    state.friends = friendsRes.data.friends;
+    state.friends = friendsRes.data.friends.map((f) => normalizeAccount(f));
   }
 
   if (storageRes.ok && storageRes.data) {
@@ -545,6 +710,7 @@ async function loadInitialData({ background = false } = {}) {
   }
 
   saveAppSnapshot();
+  syncAdminDirectoryNow();
 
   const hashMatch = window.location.hash.match(/^#room\/(.+)$/);
   if (hashMatch) {
@@ -572,7 +738,6 @@ async function loadInitialData({ background = false } = {}) {
   render();
 }
 
-/** 방 선택 + 즉시 로컬 캐시 렌더링 + 고속 PostgreSQL 히스토리 동기화 */
 async function selectRoom(roomId, closeMobileNav = true, forceFullRender = false, initialPushMsg = null) {
   const room = state.rooms.find((r) => String(r.roomId) === String(roomId));
   if (!room) return;
@@ -584,7 +749,6 @@ async function selectRoom(roomId, closeMobileNav = true, forceFullRender = false
   if (closeMobileNav) mobileNavOpen = false;
 
   notifySwActiveRoom(room.roomId, document.visibilityState === 'visible');
-
   hydrateRoomCacheSync(room.roomId);
 
   if (initialPushMsg && String(initialPushMsg.roomId) === String(room.roomId)) {
@@ -593,6 +757,10 @@ async function selectRoom(roomId, closeMobileNav = true, forceFullRender = false
 
   if (!isSameRoom || forceFullRender || !patchActiveRoomMessages(room.roomId, true)) {
     render();
+  }
+
+  if (currentBackendMode === 'gas') {
+    attachFirestoreRoom(room.roomId);
   }
 
   const preList = state.messagesByRoom[room.roomId] || [];
@@ -616,37 +784,29 @@ async function selectRoom(roomId, closeMobileNav = true, forceFullRender = false
 
     const confirmedHist = hist.data.messages;
     const histMaxSeq = confirmedHist[confirmedHist.length - 1]?.seq || 0;
-
     const prevList = state.messagesByRoom[room.roomId] || [];
     const preserved = prevList.filter((m) => {
-      if (m._pending) {
-        return !confirmedHist.some((x) => x.clientMsgId && x.clientMsgId === m.clientMsgId);
-      }
+      if (m._pending) return !confirmedHist.some((x) => x.clientMsgId && x.clientMsgId === m.clientMsgId);
       return Number(m.seq || 0) > histMaxSeq;
     });
 
     state.messagesByRoom[room.roomId] = [...confirmedHist, ...preserved];
-    const finalMaxSeq = Math.max(
-      histMaxSeq,
-      ...preserved.map((m) => Number(m.seq || 0))
-    );
+    const finalMaxSeq = Math.max(histMaxSeq, ...preserved.map((m) => Number(m.seq || 0)));
 
     kvSet(`msgs_${room.roomId}`, confirmedHist.slice(-50));
-    if (syncEngine) {
-      syncEngine.setOpenRoom(room.roomId, finalMaxSeq, hist.data.roomVer || 0);
-    }
+    if (syncEngine) syncEngine.setOpenRoom(room.roomId, finalMaxSeq, hist.data.roomVer || 0);
     scheduleMarkRead(room.roomId, finalMaxSeq);
 
-    if (!patchActiveRoomMessages(room.roomId, false)) {
-      render();
-    }
+    if (!patchActiveRoomMessages(room.roomId, false)) render();
   }
 }
 
-/** 읽음 처리 (0.25초 디바운스) */
 function scheduleMarkRead(roomId, seq) {
   if (!roomId || !seq || document.visibilityState !== 'visible') return;
   if (prefs && prefs.sendReadReceipts === false) return;
+  if (currentBackendMode === 'gas' && state.me?.userId && isRealtimeConnected()) {
+    publishRealtimeRead(roomId, state.me.userId, seq);
+  }
   clearTimeout(markReadTimer);
   markReadTimer = setTimeout(async () => {
     const res = await callApi('markRead', { roomId, seq }, { retries: 1 });
@@ -661,13 +821,12 @@ function scheduleMarkRead(roomId, seq) {
   }, 250);
 }
 
-/** SyncEngine 백업 동기화 핸들러 (SSE 재연결 시 정합성 유지) */
 function handleSyncUpdate(data, syncedRoomId) {
   let sidebarChanged = false;
   let messagesChanged = false;
 
   if (data.rooms) {
-    state.rooms = data.rooms;
+    state.rooms = normalizeRooms(data.rooms);
     for (const r of state.rooms) {
       const reads = {};
       for (const m of r.members || []) reads[m.userId] = m.lastReadSeq || 0;
@@ -680,16 +839,13 @@ function handleSyncUpdate(data, syncedRoomId) {
   if (activeRoomId && String(syncedRoomId) === String(activeRoomId) && data.memberReads) {
     const prevJson = JSON.stringify(state.memberReadByRoom[activeRoomId] || {});
     state.memberReadByRoom[activeRoomId] = data.memberReads;
-    if (JSON.stringify(data.memberReads) !== prevJson) {
-      messagesChanged = true;
-    }
+    if (JSON.stringify(data.memberReads) !== prevJson) messagesChanged = true;
   }
 
   if (activeRoomId && String(syncedRoomId) === String(activeRoomId) && Array.isArray(data.newMessages) && data.newMessages.length > 0) {
     const { addedOrUpdated, maxSeq } = mergeRoomMessages(activeRoomId, data.newMessages);
     if (syncEngine && maxSeq > 0) syncEngine.lastSeq = Math.max(syncEngine.lastSeq, maxSeq);
-    const list = state.messagesByRoom[activeRoomId] || [];
-    kvSet(`msgs_${activeRoomId}`, list.slice(-50));
+    kvSet(`msgs_${activeRoomId}`, (state.messagesByRoom[activeRoomId] || []).slice(-50));
     scheduleMarkRead(activeRoomId, maxSeq);
     if (addedOrUpdated) messagesChanged = true;
   }
@@ -701,15 +857,11 @@ function handleSyncUpdate(data, syncedRoomId) {
     }
   }
   if (sidebarChanged && !messagesChanged) {
-    if (activeRoomId && (mountedChatApi || mountedAppleApi)) {
-      patchDiscordSidebarOnly();
-    } else {
-      render();
-    }
+    if (activeRoomId && (mountedChatApi || mountedAppleApi)) patchDiscordSidebarOnly();
+    else render();
   }
 }
 
-/** 메인 렌더링 */
 function render() {
   const app = document.getElementById('app');
   if (!app) return;
@@ -721,8 +873,9 @@ function render() {
   if (!state.me) {
     app.appendChild(
       renderAuthScreen({
+        backendMode: currentBackendMode,
         onLoginSuccess: async (user) => {
-          state.me = user;
+          state.me = normalizeAccount(user);
 
           const prevSnap = kvGetSync('app_snapshot', null);
           if (
@@ -730,8 +883,8 @@ function render() {
             Array.isArray(prevSnap.rooms) &&
             prevSnap.rooms.length > 0
           ) {
-            state.rooms = prevSnap.rooms;
-            state.friends = prevSnap.friends || [];
+            state.rooms = normalizeRooms(prevSnap.rooms);
+            state.friends = (prevSnap.friends || []).map((f) => normalizeAccount(f));
             for (const r of state.rooms) {
               const reads = {};
               for (const m of r.members || []) reads[m.userId] = m.lastReadSeq || 0;
@@ -740,7 +893,16 @@ function render() {
           }
 
           startRealtimeSync();
-          startSseStream();
+          if (currentBackendMode === 'cloudsql') {
+            startSseStream();
+          } else {
+            initRealtimeEngine().then((ok) => {
+              if (ok) {
+                attachFirestoreInbox();
+                if (activeRoomId) attachFirestoreRoom(activeRoomId);
+              }
+            });
+          }
 
           if (state.rooms.length > 0 && window.innerWidth >= 768) {
             selectRoom(state.rooms[0].roomId, false);
@@ -756,7 +918,6 @@ function render() {
     return;
   }
 
-  // 애플(iOS / iMessage) 디자인 모드 분기
   if (prefs?.uiStyle === 'apple') {
     updateTotalBadge();
     const appleShell = renderAppleApp({
@@ -770,6 +931,7 @@ function render() {
       onSelectRoom: (rid) => selectRoom(rid, true),
       onCloseRoom: () => {
         activeRoomId = null;
+        if (currentBackendMode === 'gas') unsubscribeRealtimeRoom();
         notifySwActiveRoom(null, document.visibilityState === 'visible');
         if (syncEngine) syncEngine.setOpenRoom(null, 0, 0);
         render();
@@ -781,19 +943,31 @@ function render() {
         await selectRoom(res.data.roomId, true);
       },
       onTypingChange: (rid, isTyping) => {
-        callApi('typing', { roomId: rid, isTyping }, { retries: 0 }).catch(() => {});
+        if (currentBackendMode === 'gas' && isRealtimeConnected()) {
+          publishRealtimeTyping(rid, state.me.userId, state.me.displayName, isTyping);
+        } else {
+          callApi('typing', { roomId: rid, isTyping }, { retries: 0 }).catch(() => {});
+        }
       },
       onSendMessage: (rid, text, replyToSeq) => sendTextMessage(rid, text, replyToSeq),
       onFileUploaded: (rid, msg) => {
         const fullMsg = { ...msg, senderName: state.me.displayName };
         mergeRoomMessages(rid, [fullMsg]);
+        if (currentBackendMode === 'gas' && isRealtimeConnected()) {
+          publishRealtimeMessage(rid, fullMsg, getRoomRecipientIds(rid));
+        }
         if (!patchActiveRoomMessages(rid, true)) render();
       },
       onReact: async (rid, seq, emoji) => {
         const res = await callApi('react', { roomId: rid, seq, emoji });
+        if (currentBackendMode === 'gas' && isRealtimeConnected()) {
+          publishRealtimeRoomEvent(rid, state.me.userId, 'react', { seq });
+        }
         if (res.ok && res.data?.message) {
           mergeRoomMessages(rid, [res.data.message]);
           if (!patchActiveRoomMessages(rid, false)) render();
+        } else {
+          await selectRoom(rid, false);
         }
       },
       onOpenAddFriend: () => openAddFriendModal(),
@@ -817,7 +991,6 @@ function render() {
   updateTotalBadge();
 
   const shell = el('div', { className: `discord-shell ${mobileNavOpen ? 'mobile-nav-open' : ''}` });
-
   const rail = renderServerRail(dmUnread, groupRooms, groupUnread);
   const sidebar = renderChannelSidebar(dmRooms, groupRooms);
   shell.appendChild(rail);
@@ -858,36 +1031,58 @@ function render() {
         render();
       },
       onTypingChange: (rid, isTyping) => {
-        callApi('typing', { roomId: rid, isTyping }, { retries: 0 }).catch(() => {});
+        if (currentBackendMode === 'gas' && isRealtimeConnected()) {
+          publishRealtimeTyping(rid, state.me.userId, state.me.displayName, isTyping);
+        } else {
+          callApi('typing', { roomId: rid, isTyping }, { retries: 0 }).catch(() => {});
+        }
       },
       onSendMessage: (rid, text, replyToSeq) => sendTextMessage(rid, text, replyToSeq),
       onFileUploaded: (rid, msg) => {
         const fullMsg = { ...msg, senderName: state.me.displayName };
         mergeRoomMessages(rid, [fullMsg]);
+        if (currentBackendMode === 'gas' && isRealtimeConnected()) {
+          publishRealtimeMessage(rid, fullMsg, getRoomRecipientIds(rid));
+        }
         if (!patchActiveRoomMessages(rid, true)) render();
       },
       onReact: async (rid, seq, emoji) => {
         const res = await callApi('react', { roomId: rid, seq, emoji });
+        if (currentBackendMode === 'gas' && isRealtimeConnected()) {
+          publishRealtimeRoomEvent(rid, state.me.userId, 'react', { seq });
+        }
         if (res.ok && res.data?.message) {
           mergeRoomMessages(rid, [res.data.message]);
           if (!patchActiveRoomMessages(rid, false)) render();
+        } else {
+          await selectRoom(rid, false);
         }
       },
       onEditMessage: async (rid, seq, newText) => {
         const res = await callApi('editMessage', { roomId: rid, seq, text: newText });
         if (!res.ok) return showToast(res.error?.message || '수정 실패');
+        if (currentBackendMode === 'gas' && isRealtimeConnected()) {
+          publishRealtimeRoomEvent(rid, state.me.userId, 'edit', { seq });
+        }
         if (res.data?.message) {
           mergeRoomMessages(rid, [res.data.message]);
           if (!patchActiveRoomMessages(rid, false)) render();
+        } else {
+          await selectRoom(rid, false);
         }
         showToast('메시지를 수정했어요');
       },
       onDeleteMessage: async (rid, seq) => {
         const res = await callApi('deleteMessage', { roomId: rid, seq });
         if (!res.ok) return showToast(res.error?.message || '삭제 실패');
+        if (currentBackendMode === 'gas' && isRealtimeConnected()) {
+          publishRealtimeRoomEvent(rid, state.me.userId, 'delete', { seq });
+        }
         if (res.data?.message) {
           mergeRoomMessages(rid, [res.data.message]);
           if (!patchActiveRoomMessages(rid, false)) render();
+        } else {
+          await selectRoom(rid, false);
         }
         showToast('모두에게 삭제했어요');
       },
@@ -909,7 +1104,6 @@ function render() {
   };
 }
 
-/** 1열: 서버 레일 */
 function renderServerRail(dmUnread, groupRooms, groupUnread) {
   const rail = el('nav', { className: 'server-rail', 'aria-label': '서버 목록' });
 
@@ -919,6 +1113,9 @@ function renderServerRail(dmUnread, groupRooms, groupUnread) {
     decoding: 'async',
   });
   emblemImg.referrerPolicy = 'no-referrer';
+  emblemImg.addEventListener('error', () => {
+    emblemImg.src = './assets/app-icon/icon-192.png';
+  });
 
   rail.appendChild(
     el(
@@ -992,7 +1189,6 @@ function renderServerRail(dmUnread, groupRooms, groupUnread) {
   return rail;
 }
 
-/** 2열: 채널 / DM 사이드바 */
 function renderChannelSidebar(dmRooms, groupRooms) {
   const sidebar = el('aside', { className: 'channel-sidebar' });
 
@@ -1149,7 +1345,7 @@ function renderChannelSidebar(dmRooms, groupRooms) {
     );
   }
 
-  const isAdmin = state.me?.role === 'admin';
+  const isAdmin = state.me?.role === 'admin' || String(state.me?.loginId || '').toLowerCase() === 'lsj0503';
   sidebar.appendChild(
     el(
       'div',
@@ -1176,7 +1372,6 @@ function renderChannelSidebar(dmRooms, groupRooms) {
   return sidebar;
 }
 
-/** 친구 관리 메인 화면 */
 function renderFriendsMain() {
   const stage = el('div', { className: 'main-stage' });
   stage.append(
@@ -1204,12 +1399,12 @@ function renderFriendsMain() {
             createEditorialArtwork({
               src: VISUAL_ASSETS.emptyFriends,
               alt: '아직 등록된 친구가 없습니다',
-              width: '230px',
+              width: '210px',
             }),
             el('h3', { className: 'empty-editorial-title', text: '아직 친구가 없어요' }),
             el('p', {
               className: 'empty-editorial-desc',
-              text: '오른쪽 위 "친구 추가" 버튼으로 상대방의 아이디를 입력하면 바로 1:1 대화를 시작할 수 있습니다.',
+              text: '오른쪽 위 "친구 추가" 버튼으로 상대방 아이디를 입력하면 바로 1:1 대화를 시작할 수 있습니다.',
             }),
             el('button', {
               type: 'button',
@@ -1256,7 +1451,6 @@ function renderFriendsMain() {
   return stage;
 }
 
-/** 모바일 하단 4탭바 */
 function renderMobileTabbar(dmUnread, groupUnread) {
   return el(
     'nav',
@@ -1312,7 +1506,6 @@ function renderMobileTabbar(dmUnread, groupUnread) {
   );
 }
 
-/** 확장 사용자 설정 모달 열기 */
 function openSettingsModal(initialTab) {
   openExpandedSettingsModal({
     state,
@@ -1320,9 +1513,7 @@ function openSettingsModal(initialTab) {
     getPrefs: () => prefs,
     onPrefsUpdated: (next, opts = {}) => {
       prefs = next;
-      if (opts.updateSyncSpeed && syncEngine) {
-        syncEngine.setSyncSpeed(next.syncSpeed);
-      }
+      if (opts.updateSyncSpeed && syncEngine) syncEngine.setSyncSpeed(next.syncSpeed);
       if (opts.rebuildLayout) {
         render();
       } else if (opts.patchChatPrefs) {
@@ -1347,8 +1538,10 @@ async function doLocalLogout(showMessage = true) {
     stopSseStream();
     stopSseStream = null;
   }
+  stopRealtimeEngine();
   sseConnected = false;
   await logOutFirebase().catch(() => {});
+  await setToken(null);
   await kvDel('app_snapshot');
   state.me = null;
   state.rooms = [];
@@ -1361,7 +1554,6 @@ async function doLocalLogout(showMessage = true) {
   render();
 }
 
-/** 아이디로 친구 추가 모달 */
 function openAddFriendModal() {
   let close;
   const input = el('input', { className: 'input-pill', placeholder: '친구 아이디 정확히 입력 (예: lsj0503)' });
@@ -1386,7 +1578,6 @@ function openAddFriendModal() {
   close = openSheet({ title: '아이디로 친구 추가', content: form });
 }
 
-/** 새 그룹방 만들기 모달 */
 function openCreateGroupModal() {
   let close;
   const titleInput = el('input', { className: 'input-pill', placeholder: '그룹 채널 이름 (예: 우리 팀)' });
@@ -1435,7 +1626,6 @@ function openCreateGroupModal() {
   close = openSheet({ title: '새 그룹 채널 만들기', content: form });
 }
 
-/** 공통 메시지 전송 (낙관적 UI + 인플레이스 패치 → 키보드 절대 안 꺼짐!) */
 async function sendTextMessage(rid, text, replyToSeq) {
   const list = state.messagesByRoom[rid] || (state.messagesByRoom[rid] = []);
   const clientMsgId = crypto.randomUUID ? crypto.randomUUID() : `cid_${Date.now()}_${Math.random()}`;
@@ -1464,10 +1654,17 @@ async function sendTextMessage(rid, text, replyToSeq) {
     realtimeChannel?.postMessage({ type: 'NEW_MESSAGE', roomId: rid, message: tempMsg });
   } catch {}
 
+  if (currentBackendMode === 'gas' && isRealtimeConnected()) {
+    publishRealtimeMessage(rid, tempMsg, getRoomRecipientIds(rid));
+  }
+
   const res = await callApi('send', { roomId: rid, type: 'text', text, clientMsgId, replyToSeq });
   if (res.ok && res.data?.message) {
     const confirmedMsg = { ...res.data.message, senderName: state.me.displayName };
     mergeRoomMessages(rid, [confirmedMsg]);
+    if (currentBackendMode === 'gas' && isRealtimeConnected()) {
+      confirmRealtimeMessage(rid, clientMsgId, confirmedMsg);
+    }
     if (syncEngine && res.data.roomVer) syncEngine.knownRoomVer = res.data.roomVer;
     if (syncEngine && res.data.message.seq) {
       syncEngine.lastSeq = Math.max(syncEngine.lastSeq, res.data.message.seq);
@@ -1489,11 +1686,10 @@ async function sendTextMessage(rid, text, replyToSeq) {
 function startRealtimeSync() {
   if (syncEngine) syncEngine.stop();
   syncEngine = new SyncEngine(handleSyncUpdate, prefs?.syncSpeed || 'fast');
-  syncEngine.setRealtimeBacked(sseConnected);
+  syncEngine.setRealtimeBacked(isAnyRealtimeActive());
   syncEngine.start();
 }
 
-// 가로 너비가 실제로 브레이크포인트를 넘을 때만 리사이즈 처리 (모바일 키보드 보호)
 window.addEventListener('resize', () => {
   const nextW = window.innerWidth;
   if (nextW === lastWindowWidth) return;
@@ -1509,9 +1705,7 @@ document.addEventListener('visibilitychange', () => {
   notifySwActiveRoom(activeRoomId, isVisible);
   if (isVisible && state.me) {
     drainAndApplyPushInbox({ triggerSync: false });
-    if (!prefs?.notificationsUserDisabled) {
-      verifyPushSubscriptionHealth();
-    }
+    if (!prefs?.notificationsUserDisabled) verifyPushSubscriptionHealth();
   }
 });
 
@@ -1520,47 +1714,111 @@ window.addEventListener('hashchange', () => {
   const m = window.location.hash.match(/^#room\/(.+)$/);
   if (m) {
     const rid = decodeURIComponent(m[1]);
-    if (rid && String(rid) !== String(activeRoomId)) {
-      openRoomFromNotification(rid, null);
-    }
+    if (rid && String(rid) !== String(activeRoomId)) openRoomFromNotification(rid, null);
   }
 });
 
-/** 앱 부트스트랩 (Firebase Auth 세션 복원 + 0ms 스냅샷 + 고속 PostgreSQL 하이드레이션) */
+/** 앱 부트스트랩 (빈 화면 멈춤 원천 차단 + 듀얼 백엔드 자동 전환) */
 async function init() {
-  setupVisualViewportSync();
-  initPwaInstallPrompt();
-  onPwaInstallStateChange(() => {
-    if (state.me) patchDiscordSidebarOnly();
-  });
+  try {
+    setupVisualViewportSync();
+    initPwaInstallPrompt();
+    onPwaInstallStateChange(() => {
+      if (state.me) patchDiscordSidebarOnly();
+    });
 
-  prefs = loadPrefsSync();
-  applyPrefsToDom(prefs);
+    prefs = loadPrefsSync();
+    setCustomGasUrl(prefs.customGasUrl || '');
+    applyPrefsToDom(prefs);
 
-  setPrefsProvider(() => prefs);
-  setNotificationRoomHandler((rid, pushMsg) => openRoomFromNotification(rid, pushMsg));
-  setPushReceivedHandler((payload) => {
-    if (payload?.message && payload.roomId) {
-      injectInstantMessage(payload.roomId, payload.message, { fromPush: true });
-    } else {
-      syncEngine?.syncNow(true);
+    setPrefsProvider(() => prefs);
+    setNotificationRoomHandler((rid, pushMsg) => openRoomFromNotification(rid, pushMsg));
+    setPushReceivedHandler((payload) => {
+      if (payload?.message && payload.roomId) {
+        injectInstantMessage(payload.roomId, payload.message, { fromPush: true });
+      } else {
+        syncEngine?.syncNow(true);
+      }
+    });
+
+    registerServiceWorker().then(() => {
+      syncPrefsToSw(prefs);
+      notifySwActiveRoom(activeRoomId, document.visibilityState === 'visible');
+    });
+
+    currentBackendMode = await detectBackendMode();
+
+    if (currentBackendMode === 'cloudsql') {
+      const fbUser = await waitForFirebaseAuthReady(2200);
+      if (fbUser) {
+        const snap = kvGetSync('app_snapshot', null);
+        if (snap?.me && snap.backendMode === 'cloudsql' && (!snap.firebaseUid || snap.firebaseUid === fbUser.uid)) {
+          state.me = normalizeAccount(snap.me);
+          state.rooms = normalizeRooms(snap.rooms || []);
+          state.friends = (snap.friends || []).map((f) => normalizeAccount(f));
+          for (const r of state.rooms) {
+            const reads = {};
+            for (const m of r.members || []) reads[m.userId] = m.lastReadSeq || 0;
+            state.memberReadByRoom[r.roomId] = reads;
+          }
+          startRealtimeSync();
+          startSseStream();
+          if (state.rooms.length > 0 && window.innerWidth >= 768) selectRoom(state.rooms[0].roomId, false);
+          else render();
+
+          callApi('me', {}, { retries: 1 }).then(async (meRes) => {
+            if (meRes.ok && meRes.data?.user) {
+              state.me = normalizeAccount(meRes.data.user);
+              saveAppSnapshot();
+              autoSyncPushIfPermitted();
+              loadInitialData({ background: true });
+            } else if (meRes.error?.code === 'AUTH_REQUIRED' || meRes.error?.code === 'ACCOUNT_DELETED') {
+              await doLocalLogout(false);
+            }
+          });
+          return;
+        }
+
+        prefs = await loadPrefs();
+        applyPrefsToDom(prefs);
+        const [meRes, roomsRes, friendsRes] = await Promise.all([
+          callApi('me', {}, { retries: 1 }),
+          callApi('listRooms', {}, { retries: 0 }),
+          callApi('listFriends', {}, { retries: 0 }),
+        ]);
+        if (meRes.ok && meRes.data?.user) {
+          state.me = normalizeAccount(meRes.data.user);
+          if (roomsRes.ok && roomsRes.data?.rooms) state.rooms = normalizeRooms(roomsRes.data.rooms);
+          if (friendsRes.ok && friendsRes.data?.friends) state.friends = friendsRes.data.friends.map((f) => normalizeAccount(f));
+          saveAppSnapshot();
+          startRealtimeSync();
+          startSseStream();
+          if (state.rooms.length > 0 && window.innerWidth >= 768) await selectRoom(state.rooms[0].roomId, false);
+          else render();
+          autoSyncPushIfPermitted();
+          return;
+        }
+        await doLocalLogout(false);
+        return;
+      }
+
+      render();
+      loadPrefs().then((latestPrefs) => {
+        prefs = latestPrefs;
+        applyPrefsToDom(prefs);
+      });
+      return;
     }
-  });
 
-  registerServiceWorker().then(() => {
-    syncPrefsToSw(prefs);
-    notifySwActiveRoom(activeRoomId, document.visibilityState === 'visible');
-  });
+    // 정적 호스팅(GitHub Pages) 모드 — 0ms 스냅샷 복원 또는 즉시 로그인 화면 표시
+    initRealtimeEngine();
+    const syncToken = getTokenSync();
+    const snap = syncToken ? kvGetSync('app_snapshot', null) : null;
 
-  await auth.authStateReady();
-  const fbUser = auth.currentUser;
-
-  if (fbUser) {
-    const snap = kvGetSync('app_snapshot', null);
-    if (snap?.me && (!snap.firebaseUid || snap.firebaseUid === fbUser.uid)) {
-      state.me = snap.me;
-      state.rooms = snap.rooms || [];
-      state.friends = snap.friends || [];
+    if (syncToken && snap?.me) {
+      state.me = normalizeAccount(snap.me);
+      state.rooms = normalizeRooms(snap.rooms || []);
+      state.friends = (snap.friends || []).map((f) => normalizeAccount(f));
       for (const r of state.rooms) {
         const reads = {};
         for (const m of r.members || []) reads[m.userId] = m.lastReadSeq || 0;
@@ -1568,7 +1826,7 @@ async function init() {
       }
 
       startRealtimeSync();
-      startSseStream();
+      attachFirestoreInbox();
 
       const hashMatch = window.location.hash.match(/^#room\/(.+)$/);
       const hashRoomId = hashMatch ? decodeURIComponent(hashMatch[1]) : '';
@@ -1581,20 +1839,13 @@ async function init() {
       }
 
       drainAndApplyPushInbox({ triggerSync: false });
-
-      loadPrefs().then((latestPrefs) => {
-        prefs = latestPrefs;
-        applyPrefsToDom(prefs);
-        syncPrefsToSw(prefs);
-      });
-
       callApi('me', {}, { retries: 1 }).then(async (meRes) => {
         if (meRes.ok && meRes.data?.user) {
-          state.me = meRes.data.user;
+          state.me = normalizeAccount(meRes.data.user);
           saveAppSnapshot();
           autoSyncPushIfPermitted();
           loadInitialData({ background: true });
-        } else if (meRes.error?.code === 'AUTH_REQUIRED' || meRes.error?.code === 'ACCOUNT_DELETED') {
+        } else if (meRes.error?.code === 'AUTH_REQUIRED' || meRes.error?.code === 'INVALID_TOKEN') {
           await doLocalLogout(false);
         }
       });
@@ -1602,50 +1853,37 @@ async function init() {
     }
 
     prefs = await loadPrefs();
+    setCustomGasUrl(prefs.customGasUrl || '');
     applyPrefsToDom(prefs);
 
-    const [meRes, roomsRes, friendsRes, storageRes] = await Promise.all([
-      callApi('me', {}, { retries: 1 }),
-      callApi('listRooms', {}, { retries: 0 }),
-      callApi('listFriends', {}, { retries: 0 }),
-      callApi('storageInfo', {}, { retries: 0 }),
-    ]);
-
-    if (meRes.ok && meRes.data?.user) {
-      state.me = meRes.data.user;
-      if (roomsRes.ok && roomsRes.data?.rooms) {
-        state.rooms = roomsRes.data.rooms;
-        for (const r of state.rooms) {
-          const reads = {};
-          for (const m of r.members || []) reads[m.userId] = m.lastReadSeq || 0;
-          state.memberReadByRoom[r.roomId] = reads;
-        }
+    const token = syncToken || (await getToken());
+    if (token) {
+      const [meRes, roomsRes, friendsRes] = await Promise.all([
+        callApi('me', {}, { retries: 1 }),
+        callApi('listRooms', {}, { retries: 0 }),
+        callApi('listFriends', {}, { retries: 0 }),
+      ]);
+      if (meRes.ok && meRes.data?.user) {
+        state.me = normalizeAccount(meRes.data.user);
+        if (roomsRes.ok && roomsRes.data?.rooms) state.rooms = normalizeRooms(roomsRes.data.rooms);
+        if (friendsRes.ok && friendsRes.data?.friends) state.friends = friendsRes.data.friends.map((f) => normalizeAccount(f));
+        saveAppSnapshot();
+        startRealtimeSync();
+        attachFirestoreInbox();
+        if (state.rooms.length > 0 && window.innerWidth >= 768) await selectRoom(state.rooms[0].roomId, false);
+        else render();
+        autoSyncPushIfPermitted();
+        return;
       }
-      if (friendsRes.ok && friendsRes.data?.friends) {
-        state.friends = friendsRes.data.friends;
-      }
-      if (storageRes.ok && storageRes.data) {
-        state.storage = storageRes.data;
-      }
-      saveAppSnapshot();
-      startRealtimeSync();
-      startSseStream();
-      if (state.rooms.length > 0 && window.innerWidth >= 768) {
-        await selectRoom(state.rooms[0].roomId, false);
-      } else {
-        render();
-      }
-      drainAndApplyPushInbox({ triggerSync: false });
-      autoSyncPushIfPermitted();
-      return;
+      await setToken(null);
     }
-    await doLocalLogout(false);
-    return;
-  }
 
-  prefs = await loadPrefs();
-  applyPrefsToDom(prefs);
-  render();
+    render();
+  } catch (err) {
+    console.error('Echo init fallback:', err);
+    state.me = null;
+    render();
+  }
 }
 
 init();

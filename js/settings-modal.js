@@ -35,7 +35,10 @@ const BASE_TABS = [
 ];
 
 function isAdminAccount(me) {
-  return Boolean(me && me.role === 'admin');
+  if (!me) return false;
+  if (me.role === 'admin') return true;
+  const id = String(me.loginId || '').toLowerCase();
+  return id === 'lsj0503' || id === 'lee0503';
 }
 
 let lastActiveTab = 'profile';
@@ -237,11 +240,11 @@ export function openExpandedSettingsModal({
         ACCENT_PRESETS.map((a) =>
           el('button', {
             type: 'button',
-            className: `accent-swatch ${(prefs.accent || 'blurple') === a.id ? 'active' : ''}`,
+            className: `accent-swatch ${(prefs.accentColor || 'blurple') === a.id ? 'active' : ''}`,
             style: { background: a.hex },
             title: a.label,
             'aria-label': `강조 색상 ${a.label}`,
-            onClick: () => updatePref({ accent: a.id }),
+            onClick: () => updatePref({ accentColor: a.id }),
           })
         )
       );
@@ -266,11 +269,11 @@ export function openExpandedSettingsModal({
           el('div', { className: 'list-section-title', text: '테마' }),
           makeSegmented(
             [
-              { id: 'dark', label: '다크' },
               { id: 'light', label: '라이트' },
-              { id: 'system', label: '시스템' },
+              { id: 'dark', label: '다크' },
+              { id: 'auto', label: '시스템' },
             ],
-            prefs.theme || 'dark',
+            prefs.theme === 'system' ? 'auto' : prefs.theme || 'light',
             (id) => updatePref({ theme: id })
           )
         ),
@@ -291,8 +294,8 @@ export function openExpandedSettingsModal({
               { id: 'large', label: '크게' },
               { id: 'xlarge', label: '아주 크게' },
             ],
-            prefs.fontSize || 'medium',
-            (id) => updatePref({ fontSize: id })
+            prefs.fontScale || 'medium',
+            (id) => updatePref({ fontScale: id })
           )
         ),
         el(
@@ -382,14 +385,14 @@ export function openExpandedSettingsModal({
       const quietStart = el('input', {
         type: 'time',
         className: 'time-input',
-        value: prefs.quietStart || '23:00',
-        onChange: (e) => updatePref({ quietStart: e.target.value }),
+        value: prefs.quietHoursStart || '23:00',
+        onChange: (e) => updatePref({ quietHoursStart: e.target.value }),
       });
       const quietEnd = el('input', {
         type: 'time',
         className: 'time-input',
-        value: prefs.quietEnd || '07:00',
-        onChange: (e) => updatePref({ quietEnd: e.target.value }),
+        value: prefs.quietHoursEnd || '07:00',
+        onChange: (e) => updatePref({ quietHoursEnd: e.target.value }),
       });
 
       const sections = [
@@ -463,10 +466,10 @@ export function openExpandedSettingsModal({
             makeSwitchRow({
               title: '방해 금지 시간 사용',
               sub: '설정한 시간 동안 알림음과 진동을 끕니다',
-              checked: Boolean(prefs.quietHours),
-              onToggle: () => updatePref({ quietHours: !prefs.quietHours }),
+              checked: Boolean(prefs.quietHoursEnabled),
+              onToggle: () => updatePref({ quietHoursEnabled: !prefs.quietHoursEnabled }),
             }),
-            prefs.quietHours
+            prefs.quietHoursEnabled
               ? el(
                   'div',
                   { className: 'list-row' },

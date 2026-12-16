@@ -16,7 +16,7 @@ let systemThemeListenerAttached = false;
 export const DEFAULT_PREFS = {
   // 화면 & 디자인
   uiStyle: 'discord', // discord | apple
-  theme: 'dark', // dark | light | auto
+  theme: 'light', // light | dark | auto
   accentColor: 'blurple', // blurple | blue | emerald | rose | amber | violet
   fontScale: 'medium', // small | medium | large | xlarge
   density: 'normal', // compact | normal | comfortable
@@ -208,10 +208,10 @@ export async function resetPrefs() {
 }
 
 function resolveEffectiveTheme(theme) {
-  if (theme === 'auto') {
+  if (theme === 'auto' || theme === 'system') {
     return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
   }
-  return theme || 'dark';
+  return theme || 'light';
 }
 
 /** 테마·글자 크기·디자인 스타일·강조색·밀도·모션을 루트 요소에 반영 */

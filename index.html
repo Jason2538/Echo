@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="ko" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta
@@ -51,7 +51,12 @@
   <link rel="stylesheet" href="./css/apple.css" />
 </head>
 <body>
-  <div id="app" role="application" aria-label="Echo 메신저"></div>
+  <div id="app" role="application" aria-label="Echo 메신저">
+    <div class="boot-minimal">
+      <div class="boot-spinner" aria-hidden="true"></div>
+      <span>Echo</span>
+    </div>
+  </div>
   <div id="overlay-root"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script type="module" src="./js/app.js"></script>

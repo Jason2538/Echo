@@ -1,19 +1,14 @@
 /**
  * Echo 고해상도 생성 이미지 에셋 & 폴백 렌더러
- * - 클라이언트 번들 전용 (server.ts에서 import 금지)
+ * - 순수 브라우저 호환 상대 URL 문자열 사용 (GitHub Pages 정적 호스팅 + Vite dev/build 모두 100% 동작)
  * - 이미지 로드 실패 시에도 깨진 프레임 없이 정갈한 CSS/SVG 폴백 유지
  */
-import authHeroUrl from '../../src/assets/images/echo_auth_hero_1797391252981.jpg';
-import brandEmblemUrl from '../../src/assets/images/echo_brand_emblem_1797391253578.jpg';
-import emptyChatsUrl from '../../src/assets/images/echo_empty_chats_1797391255399.jpg';
-import emptyFriendsUrl from '../../src/assets/images/echo_empty_friends_1797391255213.jpg';
 import { el } from './dom.js';
 
 export const VISUAL_ASSETS = {
-  authHero: authHeroUrl,
-  brandEmblem: brandEmblemUrl,
-  emptyChats: emptyChatsUrl,
-  emptyFriends: emptyFriendsUrl,
+  brandEmblem: './src/assets/images/echo_brand_emblem_1797391253578.jpg',
+  emptyChats: './src/assets/images/echo_empty_chats_1797391255399.jpg',
+  emptyFriends: './src/assets/images/echo_empty_friends_1797391255213.jpg',
 };
 
 /**
@@ -21,7 +16,7 @@ export const VISUAL_ASSETS = {
  * - 부드러운 opacity/scale 페이드인
  * - 로드 실패 시 자동으로 절제된 기하학 폴백 표시
  */
-export function createEditorialArtwork({ src, alt, className = 'editorial-art-frame', width = '220px' }) {
+export function createEditorialArtwork({ src, alt, className = 'editorial-art-frame', width = '200px' }) {
   const wrap = el('div', {
     className,
     style: width ? { width } : undefined,

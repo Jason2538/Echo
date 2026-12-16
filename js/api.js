@@ -1,14 +1,21 @@
 /**
- * Echo 초고속 백엔드 API & SSE 실시간 스트림 클라이언트
- * - PostgreSQL(Cloud SQL) + Express /api/echo 및 /api/stream 직접 연동
- * - Firebase Auth ID 토큰을 요청 시 온디맨드로 획득 (localStorage에 원시 토큰 저장 안 함)
- * - SSE 스트림도 Authorization Bearer 헤더 기반 fetch 스트리밍으로 안전하게 수신 (~10ms)
+ * Echo 듀얼 모드 고속 API & 실시간 스트림 클라이언트
+ * - 풀스택 Express + Cloud SQL(PostgreSQL) 환경에서는 /api/echo + /api/stream(SSE ~10ms) 자동 사용
+ * - 정적 호스팅(GitHub Pages 등)에서는 Google Apps Script + Firestore 실시간 엔진으로 자동 전환
+ * - 순수 브라우저 ES 모듈 100% 호환 (빌드 단계 없이도 즉시 실행)
  */
-import { getFreshIdToken, auth } from '../src/lib/firebase.ts';
+import { CONFIG } from '../config.js';
+import { kvGet, kvGetSync, kvSet, kvDel } from './store.js';
+import { getFreshIdToken, getCurrentFirebaseUser } from './firebase-client.js';
 
 const API_ENDPOINT = '/api/echo';
 const STREAM_ENDPOINT = '/api/stream';
 
+let backendMode = null; // 'cloudsql' | 'gas'
+let detectPromise = null;
+
+let cachedToken = null;
+let customGasUrlOverride = '';
 let connectionListeners = new Set();
 
 export function onConnectionChange(fn) {
@@ -24,29 +31,148 @@ function notifyConnection(status) {
   }
 }
 
-/* 기존 import 호환용 안전한 노옵/헬퍼 */
-export function setCustomGasUrl() {}
-export function getActiveGasUrl() {
-  return API_ENDPOINT;
+export function isStaticHost() {
+  if (typeof location === 'undefined') return false;
+  const host = String(location.hostname || '').toLowerCase();
+  return host.endsWith('.github.io') || location.protocol === 'file:';
 }
-export function getTokenSync() {
-  return auth.currentUser ? 'firebase-session' : null;
-}
-export async function getToken() {
-  return getFreshIdToken(false);
-}
-export async function setToken() {}
-export function sendBackgroundPresenceClear() {}
 
-/** 서버 응답 속도 측정 (공개 ping) */
+/** 현재 실행 환경의 백엔드 모드 감지 (GitHub Pages는 0ms 즉시 'gas', 풀스택 서버는 'cloudsql') */
+export async function detectBackendMode() {
+  if (backendMode) return backendMode;
+  if (isStaticHost()) {
+    backendMode = 'gas';
+    return backendMode;
+  }
+  if (!detectPromise) {
+    detectPromise = (async () => {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 1400) : null;
+      try {
+        const res = await fetch('/api/health', {
+          method: 'GET',
+          cache: 'no-store',
+          signal: ctrl?.signal,
+        });
+        if (timer) clearTimeout(timer);
+        if (res.ok) {
+          const json = await res.json().catch(() => null);
+          if (json && json.ok) {
+            backendMode = 'cloudsql';
+            return backendMode;
+          }
+        }
+      } catch {
+        if (timer) clearTimeout(timer);
+      }
+      backendMode = 'gas';
+      return backendMode;
+    })();
+  }
+  return detectPromise;
+}
+
+export function getBackendModeSync() {
+  if (backendMode) return backendMode;
+  return isStaticHost() ? 'gas' : 'cloudsql';
+}
+
+export function setCustomGasUrl(url) {
+  customGasUrlOverride = String(url || '').trim();
+}
+
+export function getActiveGasUrl() {
+  if (backendMode === 'cloudsql') return API_ENDPOINT;
+  return customGasUrlOverride || CONFIG.GAS_URL;
+}
+
+const SESSION_TOKEN_KEY = `echo_session_token_${(
+  (typeof location !== 'undefined' ? location.pathname.replace(/\/[^/]*$/, '') : '') || 'root'
+).replace(/[^a-zA-Z0-9]/g, '_')}`;
+
+/** 동기식 세션 토큰 조회 (GAS 모드 0ms 복원용 / Cloud SQL 모드에서는 Firebase Auth 세션 확인) */
+export function getTokenSync() {
+  if (backendMode === 'cloudsql') {
+    return getCurrentFirebaseUser() ? 'firebase-session' : null;
+  }
+  if (cachedToken) return cachedToken;
+  try {
+    const s = sessionStorage.getItem(SESSION_TOKEN_KEY);
+    if (s) {
+      cachedToken = s;
+      return cachedToken;
+    }
+  } catch {}
+  const fromLs = kvGetSync('session_token', null);
+  if (fromLs) {
+    cachedToken = fromLs;
+    return cachedToken;
+  }
+  return null;
+}
+
+export async function getToken() {
+  const mode = await detectBackendMode();
+  if (mode === 'cloudsql') {
+    return getFreshIdToken(false);
+  }
+  const syncTok = getTokenSync();
+  if (syncTok) return syncTok;
+  cachedToken = await kvGet('session_token', null);
+  return cachedToken;
+}
+
+export async function setToken(token, { remember = true } = {}) {
+  if (backendMode === 'cloudsql') return;
+  cachedToken = token || null;
+  try {
+    if (token) sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+    else sessionStorage.removeItem(SESSION_TOKEN_KEY);
+  } catch {}
+  if (token && remember) {
+    await kvSet('session_token', token);
+  } else {
+    await kvDel('session_token');
+  }
+}
+
+export function sendBackgroundPresenceClear() {
+  if (backendMode !== 'gas' || !cachedToken) return;
+  const url = customGasUrlOverride || CONFIG.GAS_URL;
+  if (!url) return;
+  try {
+    const body = JSON.stringify({
+      action: 'sync',
+      token: cachedToken,
+      knownUserVer: 0,
+      openRoomId: '',
+      knownRoomVer: 0,
+      lastSeq: 0,
+    });
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon(url, new Blob([body], { type: 'text/plain;charset=utf-8' }));
+    }
+  } catch {}
+}
+
+/** 서버 연결 테스트 (응답 시간 ms 측정) */
 export async function pingServer() {
+  const mode = await detectBackendMode();
   const t0 = performance.now();
   try {
-    const res = await fetch(API_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'ping' }),
-    });
+    const res =
+      mode === 'cloudsql'
+        ? await fetch(API_ENDPOINT, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'ping' }),
+          })
+        : await fetch(customGasUrlOverride || CONFIG.GAS_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'ping' }),
+            redirect: 'follow',
+          });
     const json = await res.json();
     const latencyMs = Math.round(performance.now() - t0);
     return { ok: Boolean(json.ok), latencyMs, data: json.data || null, error: json.error?.message };
@@ -60,17 +186,15 @@ export async function pingServer() {
 }
 
 /**
- * Echo 통합 API 호출 (POST /api/echo)
- * @param {string} action - API 액션명
- * @param {object} params - 요청 파라미터
- * @param {object} opts - { retries, timeoutMs, signal, keepalive }
+ * 통합 API 호출 (Cloud SQL /api/echo 또는 GAS 자동 분기)
  */
 export async function callApi(action, params = {}, opts = {}) {
+  const mode = await detectBackendMode();
   const maxRetries = opts.retries ?? 1;
-  const timeoutMs = opts.timeoutMs ?? 15000;
+  const timeoutMs = opts.timeoutMs ?? (mode === 'cloudsql' ? 15000 : 20000);
   const extSignal = opts.signal || null;
   let attempt = 0;
-  let delay = 300;
+  let delay = 350;
   let forceTokenRefresh = false;
 
   while (true) {
@@ -78,16 +202,27 @@ export async function callApi(action, params = {}, opts = {}) {
       return { ok: false, aborted: true, error: { code: 'ABORTED', message: '요청이 취소되었습니다.' } };
     }
 
-    const headers = { 'Content-Type': 'application/json' };
-    if (action !== 'ping') {
-      const idToken = await getFreshIdToken(forceTokenRefresh);
-      if (!idToken) {
-        return {
-          ok: false,
-          error: { code: 'AUTH_REQUIRED', message: '로그인이 필요합니다.' },
-        };
+    let url = API_ENDPOINT;
+    let headers = { 'Content-Type': 'application/json' };
+    let bodyStr = '';
+
+    if (mode === 'cloudsql') {
+      if (action !== 'ping') {
+        const idToken = await getFreshIdToken(forceTokenRefresh);
+        if (!idToken) {
+          return { ok: false, error: { code: 'AUTH_REQUIRED', message: '로그인이 필요합니다.' } };
+        }
+        headers.Authorization = `Bearer ${idToken}`;
       }
-      headers.Authorization = `Bearer ${idToken}`;
+      bodyStr = JSON.stringify({ action, ...params });
+    } else {
+      url = customGasUrlOverride || CONFIG.GAS_URL;
+      if (CONFIG.MOCK_MODE || !url) {
+        return { ok: true, data: { mock: true, action } };
+      }
+      const token = await getToken();
+      headers = { 'Content-Type': 'text/plain;charset=utf-8' };
+      bodyStr = JSON.stringify({ action, token, ...params });
     }
 
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -98,10 +233,11 @@ export async function callApi(action, params = {}, opts = {}) {
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
 
     try {
-      const res = await fetch(API_ENDPOINT, {
+      const res = await fetch(url, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ action, ...params }),
+        body: bodyStr,
+        redirect: 'follow',
         keepalive: Boolean(opts.keepalive),
         signal: opts.keepalive ? undefined : ctrl?.signal,
       });
@@ -109,7 +245,7 @@ export async function callApi(action, params = {}, opts = {}) {
       if (timer) clearTimeout(timer);
       if (extSignal && ctrl) extSignal.removeEventListener('abort', onExtAbort);
 
-      if (res.status === 401 && !forceTokenRefresh && action !== 'ping') {
+      if (mode === 'cloudsql' && res.status === 401 && !forceTokenRefresh && action !== 'ping') {
         forceTokenRefresh = true;
         attempt += 1;
         if (attempt <= maxRetries + 1) continue;
@@ -120,6 +256,9 @@ export async function callApi(action, params = {}, opts = {}) {
       }
 
       const json = await res.json();
+      if (!json.ok && json.error?.message?.includes('Service invoked too many times')) {
+        throw new Error('QUOTA_EXCEEDED');
+      }
       notifyConnection('online');
       return json;
     } catch (err) {
@@ -146,8 +285,7 @@ export async function callApi(action, params = {}, opts = {}) {
 }
 
 /**
- * 인증된 SSE 실시간 스트림 연결 (Authorization Bearer 헤더 사용, URL 쿼리 노출 없음)
- * @returns {() => void} 스트림 종료 함수
+ * Cloud SQL 모드 전용 인증 SSE 실시간 스트림 연결 (~10ms)
  */
 export function connectRealtimeStream({ onEvent, onStatus } = {}) {
   const controller = new AbortController();
@@ -169,6 +307,12 @@ export function connectRealtimeStream({ onEvent, onStatus } = {}) {
     });
 
   const run = async () => {
+    const mode = await detectBackendMode();
+    if (mode !== 'cloudsql') {
+      onStatus?.(false);
+      return;
+    }
+
     while (!stopped && !signal.aborted) {
       try {
         const token = await getFreshIdToken(false);
@@ -226,10 +370,8 @@ export function connectRealtimeStream({ onEvent, onStatus } = {}) {
               .map((line) => line.slice(5).trim());
 
             if (dataLines.length > 0) {
-              const joined = dataLines.join('\n');
               try {
-                const evt = JSON.parse(joined);
-                onEvent?.(evt);
+                onEvent?.(JSON.parse(dataLines.join('\n')));
               } catch {}
             }
             boundary = buffer.indexOf('\n\n');

@@ -6,7 +6,7 @@
  * - Stale-While-Revalidate + 푸시 인박스로 알림 클릭 시 0초에 가까운 즉시 화면 복원
  */
 
-const CACHE_VERSION = 'echo-shell-v16';
+const CACHE_VERSION = 'echo-shell-v17';
 const PUSH_INBOX_CACHE = 'echo-push-inbox-v1';
 const PUSH_INBOX_KEY = './__echo_push_inbox__.json';
 const RESUB_FLAG_KEY = './__echo_resub_needed__.json';
@@ -24,6 +24,7 @@ const STATIC_SHELL = [
   './js/app.js',
   './js/api.js',
   './js/auth.js',
+  './js/firebase-client.js',
   './js/chat.js',
   './js/apple-ui.js',
   './js/push.js',
@@ -33,6 +34,7 @@ const STATIC_SHELL = [
   './js/sync.js',
   './js/upload.js',
   './js/ui/dom.js',
+  './js/ui/visual-assets.js',
   './assets/icons/sprite.svg',
   './assets/app-icon/icon-192.png',
   './assets/app-icon/icon-512.png',
