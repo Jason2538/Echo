@@ -5,7 +5,7 @@
  * - 안드로이드/모바일 PWA 설치 안내 버튼 내장
  */
 import { callApi, pingServer, setToken, getBackendModeSync } from './api.js';
-import { signInWithGoogle, logOutFirebase } from './firebase-client.js';
+import { ensureFirebaseAuth, signInWithGoogle, logOutFirebase } from './firebase-client.js';
 import { el, icon, showToast } from './ui/dom.js';
 import { VISUAL_ASSETS } from './ui/visual-assets.js';
 import {
@@ -95,6 +95,9 @@ export function renderAuthScreen({ onLoginSuccess, backendMode = getBackendModeS
   let rememberMe = true;
 
   const root = el('div', { className: 'auth-screen scroll-y' });
+
+  // Firebase Google 로그인 팝업을 즉시 열 수 있도록 SDK 사전 예열
+  ensureFirebaseAuth().catch(() => {});
 
   // GAS 정적 호스팅 모드에서는 입력하는 동안 서버/실시간 엔진 미리 예열
   if (!isCloudSql) {
@@ -247,6 +250,7 @@ export function renderAuthScreen({ onLoginSuccess, backendMode = getBackendModeS
               ...res.data.user,
               email: fbUser.email || '',
               photoUrl: fbUser.photoURL || '',
+              avatarUrl: res.data.user.avatarUrl || res.data.user.avatarFileId || fbUser.photoURL || '',
               role:
                 String(fbUser.email || '').toLowerCase() === OWNER_EMAIL
                   ? 'admin'

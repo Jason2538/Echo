@@ -47,12 +47,18 @@ button, input, textarea {
 
 button { cursor: pointer; }
 
+button:focus,
 button:focus-visible,
+input:focus,
 input:focus-visible,
+textarea:focus,
 textarea:focus-visible,
-a:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+a:focus,
+a:focus-visible,
+[tabindex]:focus,
+[tabindex]:focus-visible {
+  outline: none !important;
+  box-shadow: none;
 }
 
 a { color: #38BDF8; text-decoration: none; }
@@ -203,8 +209,9 @@ img, svg { display: block; max-width: 100%; }
 }
 
 .input-pill:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: var(--separator-strong);
+  background: var(--bg-primary);
+  box-shadow: none;
 }
 .input-pill::placeholder { color: var(--text-muted); }
 

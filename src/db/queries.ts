@@ -29,13 +29,15 @@ function wrapDbError(label: string, error: unknown): never {
 }
 
 export function serializeUser(u: typeof users.$inferSelect) {
+  const avatar = u.deleted ? '' : u.avatarUrl || '';
   return {
     userId: String(u.id),
     uid: u.uid,
     email: u.email,
     loginId: u.loginId,
     displayName: u.deleted ? '알 수 없음' : u.displayName,
-    avatarFileId: u.deleted ? '' : u.avatarUrl,
+    avatarFileId: avatar,
+    avatarUrl: avatar,
     statusMessage: u.deleted ? '' : u.statusMessage,
     role: u.role,
     deleted: u.deleted,
@@ -115,7 +117,7 @@ export async function getOrCreateUser(uid: string, email: string, name?: string)
 
 export async function updateUserProfile(
   userId: number,
-  patch: { displayName?: string; statusMessage?: string; avatarFileId?: string },
+  patch: { displayName?: string; statusMessage?: string; avatarFileId?: string; avatarUrl?: string },
 ) {
   try {
     const updates: Partial<typeof users.$inferInsert> = { lastSeenAt: Date.now() };
@@ -127,8 +129,21 @@ export async function updateUserProfile(
     if (patch.statusMessage !== undefined) {
       updates.statusMessage = String(patch.statusMessage).trim().slice(0, 80);
     }
-    if (patch.avatarFileId !== undefined) {
-      updates.avatarUrl = String(patch.avatarFileId).trim().slice(0, 300);
+    const nextAvatar = patch.avatarUrl !== undefined ? patch.avatarUrl : patch.avatarFileId;
+    if (nextAvatar !== undefined) {
+      const cleanAvatar = String(nextAvatar).trim();
+      if (cleanAvatar.length > 180000) {
+        throw new AppError('AVATAR_TOO_LARGE', '프로필 이미지 크기가 너무 큽니다. 더 작은 이미지를 선택해 주세요.');
+      }
+      if (
+        cleanAvatar &&
+        !cleanAvatar.startsWith('/api/files/') &&
+        !cleanAvatar.startsWith('data:image/') &&
+        !cleanAvatar.startsWith('https://')
+      ) {
+        throw new AppError('INVALID_AVATAR', '지원하지 않는 프로필 이미지 형식입니다.');
+      }
+      updates.avatarUrl = cleanAvatar;
     }
     const [updated] = await db.update(users).set(updates).where(eq(users.id, userId)).returning();
     if (!updated) throw new AppError('USER_NOT_FOUND', '사용자를 찾을 수 없습니다.', 404);
@@ -503,9 +518,11 @@ function serializeMessage(
     seq: m.seq,
     senderId: String(m.senderId),
     senderName: sender ? (sender.deleted ? '알 수 없음' : sender.displayName) : '사용자',
+    senderAvatar: sender && !sender.deleted ? sender.avatarUrl || '' : '',
     type: m.type,
     text: m.deleted ? '삭제된 메시지입니다.' : m.text,
     fileId: String(fileMeta?.fileId || ''),
+    fileUrl: String(fileMeta?.fileUrl || ''),
     fileName: String(fileMeta?.fileName || ''),
     fileSize: Number(fileMeta?.fileSize || 0),
     mimeType: String(fileMeta?.mimeType || ''),
@@ -653,16 +670,26 @@ export async function editMessageQuery(userId: number, roomId: number, seq: numb
   }
 }
 
+const MESSAGE_DELETE_WINDOW_MS = 10 * 60 * 1000;
+
 export async function deleteMessageQuery(userId: number, roomId: number, seq: number) {
   try {
     await ensureRoomMember(roomId, userId);
+    const existing = await db
+      .select()
+      .from(messages)
+      .where(and(eq(messages.roomId, roomId), eq(messages.seq, seq), eq(messages.senderId, userId)))
+      .limit(1);
+    if (!existing[0]) throw new AppError('NOT_FOUND', '본인의 메시지만 삭제할 수 있습니다.', 403);
     const now = Date.now();
+    if (now - Number(existing[0].createdAt || 0) > MESSAGE_DELETE_WINDOW_MS) {
+      throw new AppError('DELETE_EXPIRED', '보낸 지 10분이 지난 메시지는 삭제할 수 없습니다.', 400);
+    }
     const [updated] = await db
       .update(messages)
-      .set({ deleted: true, text: '', editedAt: now })
-      .where(and(eq(messages.roomId, roomId), eq(messages.seq, seq), eq(messages.senderId, userId)))
+      .set({ deleted: true, text: '', fileJson: '', editedAt: now })
+      .where(eq(messages.id, existing[0].id))
       .returning();
-    if (!updated) throw new AppError('NOT_FOUND', '본인의 메시지만 삭제할 수 있습니다.', 403);
     const [sender] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
     return { message: serializeMessage(updated, sender) };
   } catch (error) {

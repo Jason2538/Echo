@@ -411,19 +411,19 @@
 }
 
 .dc-msg.msg-enter {
-  animation: msgFadeSlideIn 280ms var(--ease-fluid) both;
+  animation: msgFadeSlideIn 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .dc-msg.is-pending .dc-msg-content {
-  opacity: 0.68;
+  opacity: 0.72;
 }
 
 @keyframes msgFadeSlideIn {
-  from {
+  0% {
     opacity: 0;
-    transform: translate3d(0, 12px, 0) scale(0.988);
+    transform: translate3d(0, 14px, 0) scale(0.978);
   }
-  to {
+  100% {
     opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
   }
@@ -704,8 +704,8 @@
 }
 
 .dc-composer:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: var(--separator-strong);
+  box-shadow: none;
 }
 
 .dc-composer.has-reply {

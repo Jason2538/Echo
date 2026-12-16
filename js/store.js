@@ -18,7 +18,8 @@ export const DEFAULT_PREFS = {
   uiStyle: 'discord', // discord | apple
   theme: 'light', // light | dark | auto
   accentColor: 'blurple', // blurple | blue | emerald | rose | amber | violet
-  fontScale: 'medium', // small | medium | large | xlarge
+  fontScale: 'medium', // small | medium | large | xlarge | custom
+  fontSizePct: 100, // 85 ~ 140 (%)
   density: 'normal', // compact | normal | comfortable
   timeFormat: '12h', // 12h | 24h
   reducedMotion: false,
@@ -223,6 +224,11 @@ export function applyPrefsToDom(prefs) {
   root.setAttribute('data-accent', prefs.accentColor || 'blurple');
   root.setAttribute('data-density', prefs.density || 'normal');
   root.setAttribute('data-reduced-motion', String(Boolean(prefs.reducedMotion)));
+
+  const presetMap = { small: 90, medium: 100, large: 112, xlarge: 124 };
+  const rawPct = Number(prefs.fontSizePct || presetMap[prefs.fontScale] || 100);
+  const clampedPct = Math.max(85, Math.min(140, Math.round(rawPct)));
+  root.style.setProperty('--font-scale', (clampedPct / 100).toFixed(2));
 
   if (!systemThemeListenerAttached && window.matchMedia) {
     systemThemeListenerAttached = true;

@@ -33,6 +33,7 @@ let unsubRoomMsgs = null;
 let unsubRoomTyping = null;
 let unsubRoomReads = null;
 let unsubRoomEvents = null;
+let unsubRoomLocations = null;
 let unsubInbox = null;
 let unsubBroadcast = null;
 let unsubMyAdminState = null;
@@ -191,7 +192,7 @@ export async function initRealtimeEngine({ forceRetry = false } = {}) {
 /** 현재 열려 있는 방 구독 해제 */
 export function unsubscribeRealtimeRoom() {
   subscribedRoomId = null;
-  for (const fn of [unsubRoomMsgs, unsubRoomTyping, unsubRoomReads, unsubRoomEvents]) {
+  for (const fn of [unsubRoomMsgs, unsubRoomTyping, unsubRoomReads, unsubRoomEvents, unsubRoomLocations]) {
     if (typeof fn === 'function') {
       try {
         fn();
@@ -202,6 +203,7 @@ export function unsubscribeRealtimeRoom() {
   unsubRoomTyping = null;
   unsubRoomReads = null;
   unsubRoomEvents = null;
+  unsubRoomLocations = null;
 }
 
 /** 모든 실시간 구독 종료 (로그아웃 시) */
@@ -528,10 +530,13 @@ function normalizeAdminUserDoc(raw, fallbackId = '') {
   const rawName = String(raw.displayName || '').trim();
   const displayName = isTargetAdmin && rawName === '이서준' ? 'ㅇㅅㅈ' : rawName;
   const role = isTargetAdmin || raw.role === 'admin' ? 'admin' : 'user';
+  const avatarUrl = String(raw.avatarUrl || raw.avatarFileId || '').trim();
   return {
     userId,
     loginId,
     displayName,
+    avatarUrl,
+    avatarFileId: avatarUrl,
     statusMessage: String(raw.statusMessage || ''),
     role,
     deleted: Boolean(raw.deleted),
@@ -557,10 +562,20 @@ export async function syncUserDirectoryProfile(user, extra = {}) {
       if (snap.exists()) prev = snap.data();
     } catch {}
 
+    const nextAvatar =
+      extra.avatarUrl !== undefined
+        ? String(extra.avatarUrl)
+        : user.avatarUrl !== undefined
+          ? String(user.avatarUrl)
+          : user.avatarFileId !== undefined
+            ? String(user.avatarFileId)
+            : String(prev?.avatarUrl || '');
+
     const base = normalizeAdminUserDoc({
       userId: user.userId,
       loginId: prev?.editedByAdmin && prev?.loginId ? prev.loginId : user.loginId,
       displayName: prev?.editedByAdmin && prev?.displayName ? prev.displayName : user.displayName,
+      avatarUrl: nextAvatar,
       statusMessage: user.statusMessage ?? prev?.statusMessage ?? '',
       role: prev?.editedByAdmin ? prev.role : user.role || prev?.role || 'user',
       deleted: Boolean(prev?.deleted),
@@ -579,6 +594,78 @@ export async function syncUserDirectoryProfile(user, extra = {}) {
   } catch {
     return false;
   }
+}
+
+/** 실시간 친구 위치(UWB 정밀 탐색용) 송출 (기존 Firestore 규칙 100% 호환) */
+export async function publishRealtimeLocation(roomId, payload) {
+  if (!roomId || !payload?.userId || !db || !fsMod || rtStatus !== 'connected') return false;
+  try {
+    const { doc, setDoc } = fsMod;
+    const rid = safeDocId(roomId);
+    const locDocId = `loc_${safeDocId(payload.userId)}`;
+    await setDoc(doc(db, COL_ROOMS, rid, 'typing', locDocId), {
+      kind: 'location',
+      userId: String(payload.userId),
+      displayName: String(payload.displayName || '친구'),
+      avatarUrl: String(payload.avatarUrl || ''),
+      active: Boolean(payload.active !== false),
+      lat: Number(payload.lat || 0),
+      lng: Number(payload.lng || 0),
+      accuracy: Number(payload.accuracy || 0),
+      heading: payload.heading !== undefined && payload.heading !== null ? Number(payload.heading) : null,
+      isTyping: false,
+      updatedAt: Date.now(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 실시간 방 친구 위치 구독 */
+export function subscribeRealtimeLocations(roomId, onUpdate) {
+  if (typeof unsubRoomLocations === 'function') {
+    try {
+      unsubRoomLocations();
+    } catch {}
+    unsubRoomLocations = null;
+  }
+  if (!roomId || !db || !fsMod || rtStatus !== 'connected') return () => {};
+  const { collection, onSnapshot } = fsMod;
+  const rid = safeDocId(roomId);
+  const colRef = collection(db, COL_ROOMS, rid, 'typing');
+  unsubRoomLocations = onSnapshot(
+    colRef,
+    (snap) => {
+      const now = Date.now();
+      const peers = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (d && d.kind === 'location' && d.active && now - Number(d.updatedAt || 0) < 120000) {
+          peers.push({
+            userId: String(d.userId),
+            displayName: String(d.displayName || '친구'),
+            avatarUrl: String(d.avatarUrl || ''),
+            lat: Number(d.lat),
+            lng: Number(d.lng),
+            accuracy: Number(d.accuracy || 0),
+            heading: d.heading ?? null,
+            updatedAt: Number(d.updatedAt || now),
+          });
+        }
+      });
+      if (onUpdate) onUpdate(peers);
+    },
+    () => {}
+  );
+  return () => {
+    if (typeof unsubRoomLocations === 'function') {
+      try {
+        unsubRoomLocations();
+      } catch {}
+      unsubRoomLocations = null;
+    }
+  };
 }
 
 /** 친구/대화방 멤버로 확인된 계정들도 디렉토리에 비차단 백필 */

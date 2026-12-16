@@ -5,7 +5,9 @@
  */
 import { callApi, getBackendModeSync } from './api.js';
 import { savePrefs, resetPrefs, clearMessageCaches } from './store.js';
-import { el, avatarEl, openSheet, showToast, playChime, vibrateDevice } from './ui/dom.js';
+import { el, icon, avatarEl, openSheet, showToast, playChime, vibrateDevice } from './ui/dom.js';
+import { compressAvatarImage } from './upload.js';
+import { openImageEditorModal } from './file-tools.js';
 import {
   requestNotificationPermission,
   disablePushNotifications,
@@ -148,6 +150,7 @@ export function openExpandedSettingsModal({
     }
 
     if (activeTab === 'profile') {
+      const currentAvatar = state.me?.avatarUrl || state.me?.avatarFileId || '';
       const nameInput = el('input', {
         className: 'input-pill',
         value: state.me?.displayName || '',
@@ -159,18 +162,95 @@ export function openExpandedSettingsModal({
         placeholder: '상태 메시지 (예: 집중하는 중)',
       });
 
+      const saveAvatarDataUrl = async (dataUrl) => {
+        const res = await callApi('updateProfile', { avatarUrl: dataUrl, avatarFileId: dataUrl });
+        if (!res.ok) {
+          showToast(res.error?.message || '프로필 사진 저장 실패');
+          return;
+        }
+        state.me = {
+          ...state.me,
+          ...(res.data?.user || {}),
+          avatarUrl: dataUrl,
+          avatarFileId: dataUrl,
+        };
+        syncUserDirectoryProfile(state.me).catch(() => {});
+        if (onProfileUpdated) onProfileUpdated();
+        showToast(dataUrl ? '프로필 사진을 변경했어요!' : '기본 프로필로 변경했어요.');
+        renderTabBody(false);
+      };
+
+      const avatarFileInput = el('input', {
+        type: 'file',
+        accept: 'image/*',
+        style: { display: 'none' },
+        onChange: async (e) => {
+          const file = e.target.files?.[0];
+          avatarFileInput.value = '';
+          if (!file) return;
+          try {
+            const dataUrl = await compressAvatarImage(file, 256);
+            await saveAvatarDataUrl(dataUrl);
+          } catch {
+            showToast('이미지를 불러오지 못했습니다.');
+          }
+        },
+      });
+
+      const avatarEditInput = el('input', {
+        type: 'file',
+        accept: 'image/*',
+        style: { display: 'none' },
+        onChange: (e) => {
+          const file = e.target.files?.[0];
+          avatarEditInput.value = '';
+          if (!file) return;
+          openImageEditorModal({
+            fileOrSrc: file,
+            fileName: 'profile-avatar.webp',
+            confirmLabel: '프로필 사진으로 적용',
+            onConfirm: async (editedFile) => {
+              try {
+                const dataUrl = await compressAvatarImage(editedFile, 256);
+                await saveAvatarDataUrl(dataUrl);
+              } catch {
+                showToast('편집한 이미지를 적용하지 못했습니다.');
+              }
+            },
+          });
+        },
+      });
+
       bodyWrap.append(
+        avatarFileInput,
+        avatarEditInput,
         el(
           'div',
           { className: 'list-section' },
-          el('div', { className: 'list-section-title', text: '내 계정' }),
+          el('div', { className: 'list-section-title', text: '내 계정 · 프로필 사진' }),
           el(
             'div',
             { className: 'list-card' },
             el(
               'div',
-              { className: 'list-row' },
-              avatarEl({ id: state.me.userId, name: state.me.displayName, size: 'md', presence: 'online' }),
+              { className: 'profile-avatar-picker' },
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'profile-avatar-btn',
+                  title: '프로필 사진 변경',
+                  onClick: () => avatarFileInput.click(),
+                },
+                avatarEl({
+                  id: state.me.userId,
+                  name: state.me.displayName,
+                  avatarUrl: currentAvatar,
+                  size: 'lg',
+                  presence: 'online',
+                }),
+                el('span', { className: 'profile-avatar-cam' }, icon('camera', 'icon icon-sm'))
+              ),
               el(
                 'div',
                 { className: 'list-row-main' },
@@ -180,22 +260,63 @@ export function openExpandedSettingsModal({
                   state.me.displayName,
                   isAdminAccount(state.me) ? el('span', { className: 'user-role-tag', text: '· 관리자' }) : null
                 ),
-                el('div', { className: 'list-row-sub', text: `@${state.me.loginId}` })
-              ),
-              el('button', {
-                type: 'button',
-                className: 'btn btn-secondary',
-                style: { minHeight: '34px', padding: '0 12px', fontSize: '12.5px' },
-                text: '아이디 복사',
-                onClick: async () => {
-                  try {
-                    await navigator.clipboard.writeText(state.me.loginId);
-                    showToast(`@${state.me.loginId} 복사 완료`);
-                  } catch {
-                    showToast(`아이디: @${state.me.loginId}`);
-                  }
-                },
-              })
+                el('div', { className: 'list-row-sub', text: `@${state.me.loginId}` }),
+                el(
+                  'div',
+                  { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' } },
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-primary',
+                    style: { minHeight: '30px', padding: '0 10px', fontSize: '12px' },
+                    text: '사진 선택',
+                    onClick: () => avatarFileInput.click(),
+                  }),
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-secondary',
+                    style: { minHeight: '30px', padding: '0 10px', fontSize: '12px' },
+                    text: '편집 후 적용',
+                    onClick: () => {
+                      if (currentAvatar) {
+                        openImageEditorModal({
+                          fileOrSrc: currentAvatar,
+                          fileName: 'profile-avatar.webp',
+                          confirmLabel: '프로필 사진으로 적용',
+                          onConfirm: async (editedFile) => {
+                            const dataUrl = await compressAvatarImage(editedFile, 256);
+                            await saveAvatarDataUrl(dataUrl);
+                          },
+                        });
+                      } else {
+                        avatarEditInput.click();
+                      }
+                    },
+                  }),
+                  currentAvatar
+                    ? el('button', {
+                        type: 'button',
+                        className: 'btn btn-secondary',
+                        style: { minHeight: '30px', padding: '0 10px', fontSize: '12px', color: 'var(--danger)' },
+                        text: '삭제',
+                        onClick: () => saveAvatarDataUrl(''),
+                      })
+                    : null,
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-secondary',
+                    style: { minHeight: '30px', padding: '0 10px', fontSize: '12px' },
+                    text: '아이디 복사',
+                    onClick: async () => {
+                      try {
+                        await navigator.clipboard.writeText(state.me.loginId);
+                        showToast(`@${state.me.loginId} 복사 완료`);
+                      } catch {
+                        showToast(`아이디: @${state.me.loginId}`);
+                      }
+                    },
+                  })
+                )
+              )
             )
           )
         ),
@@ -216,6 +337,7 @@ export function openExpandedSettingsModal({
                 const res = await callApi('updateProfile', { displayName, statusMessage });
                 if (!res.ok) return showToast(res.error?.message || '프로필 수정 실패');
                 state.me = { ...state.me, ...(res.data?.user || { displayName, statusMessage }) };
+                syncUserDirectoryProfile(state.me).catch(() => {});
                 if (onProfileUpdated) onProfileUpdated();
                 showToast('프로필을 저장했습니다!');
                 renderTabBody(false);
@@ -294,21 +416,78 @@ export function openExpandedSettingsModal({
           el('div', { className: 'list-section-title', text: '강조 색상' }),
           el('div', { className: 'list-card', style: { padding: '14px' } }, swatchRow)
         ),
-        el(
-          'div',
-          { className: 'list-section' },
-          el('div', { className: 'list-section-title', text: '글자 크기' }),
-          makeSegmented(
-            [
-              { id: 'small', label: '작게' },
-              { id: 'medium', label: '보통' },
-              { id: 'large', label: '크게' },
-              { id: 'xlarge', label: '아주 크게' },
-            ],
-            prefs.fontScale || 'medium',
-            (id) => updatePref({ fontScale: id })
-          )
-        ),
+        (() => {
+          const currentPct = Number(
+            prefs.fontSizePct ||
+              (prefs.fontScale === 'small'
+                ? 90
+                : prefs.fontScale === 'large'
+                  ? 112
+                  : prefs.fontScale === 'xlarge'
+                    ? 125
+                    : 100)
+          );
+          const pctLabel = el('span', {
+            className: 'tabular-nums',
+            style: { fontSize: '12.5px', fontWeight: '700', color: 'var(--accent)', minWidth: '42px', textAlign: 'right' },
+            text: `${currentPct}%`,
+          });
+          const previewBubble = el('div', {
+            className: 'font-preview-bubble',
+            text: '안녕하세요! Echo 대화 글자 크기 미리보기예요.',
+          });
+          const slider = el('input', {
+            type: 'range',
+            className: 'echo-range',
+            min: '85',
+            max: '140',
+            step: '5',
+            value: String(currentPct),
+            onInput: (e) => {
+              const v = Number(e.target.value);
+              pctLabel.textContent = `${v}%`;
+              document.documentElement.style.setProperty('--font-scale', (v / 100).toFixed(2));
+            },
+            onChange: (e) => {
+              const v = Number(e.target.value);
+              const scaleKey = v <= 92 ? 'small' : v >= 122 ? 'xlarge' : v >= 108 ? 'large' : 'medium';
+              updatePref({ fontSizePct: v, fontScale: scaleKey }, { patchChatPrefs: true });
+            },
+          });
+
+          return el(
+            'div',
+            { className: 'list-section' },
+            el('div', { className: 'list-section-title', text: '글자 크기' }),
+            el(
+              'div',
+              { className: 'font-preview-box' },
+              previewBubble,
+              el(
+                'div',
+                { className: 'font-slider-row' },
+                el('span', { style: { fontSize: '12px', color: 'var(--text-secondary)' }, text: '가' }),
+                slider,
+                el('span', { style: { fontSize: '18px', fontWeight: '700', color: 'var(--text-strong)' }, text: '가' }),
+                pctLabel
+              ),
+              makeSegmented(
+                [
+                  { id: '90', label: '작게' },
+                  { id: '100', label: '보통' },
+                  { id: '112', label: '크게' },
+                  { id: '125', label: '아주 크게' },
+                ],
+                String(currentPct),
+                (id) => {
+                  const v = Number(id);
+                  const scaleKey = v <= 92 ? 'small' : v >= 122 ? 'xlarge' : v >= 108 ? 'large' : 'medium';
+                  updatePref({ fontSizePct: v, fontScale: scaleKey }, { patchChatPrefs: true });
+                }
+              )
+            )
+          );
+        })(),
         el(
           'div',
           { className: 'list-section' },
@@ -844,7 +1023,13 @@ export function openExpandedSettingsModal({
               el(
                 'div',
                 { className: 'list-row' },
-                avatarEl({ id: u.userId, name: u.displayName, size: 'sm', presence: u.deleted ? 'offline' : 'online' }),
+                avatarEl({
+                  id: u.userId,
+                  name: u.displayName,
+                  avatarUrl: u.avatarUrl || u.avatarFileId || '',
+                  size: 'sm',
+                  presence: u.deleted ? 'offline' : 'online',
+                }),
                 el(
                   'div',
                   { className: 'list-row-main' },
