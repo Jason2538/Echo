@@ -13,7 +13,36 @@ let authInstance = null;
 let authMod = null;
 let googleProvider = null;
 
+async function isCloudSqlBackendActive() {
+  if (typeof location === 'undefined') return false;
+  const host = String(location.hostname || '').toLowerCase();
+  if (host.endsWith('.github.io') || location.protocol === 'file:') {
+    return false;
+  }
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 1200) : null;
+  try {
+    const res = await fetch('/api/health', {
+      method: 'GET',
+      cache: 'no-store',
+      signal: ctrl?.signal,
+    });
+    if (timer) clearTimeout(timer);
+    if (!res.ok) return false;
+    const json = await res.json().catch(() => null);
+    return Boolean(json && json.ok);
+  } catch {
+    if (timer) clearTimeout(timer);
+    return false;
+  }
+}
+
 async function loadFirebaseConfig() {
+  // 정적 호스팅(GitHub Pages 등)에서는 사용자 Firebase 프로젝트(CONFIG.FIREBASE: echo-messenger-2538) 사용
+  const useCloudSql = await isCloudSqlBackendActive();
+  if (!useCloudSql) {
+    return CONFIG.FIREBASE;
+  }
   try {
     const res = await fetch('./firebase-applet-config.json', { cache: 'no-cache' });
     if (res.ok) {
