@@ -1,14 +1,14 @@
 /**
  * Echo 초고속 파일/이미지/프로필 업로드 엔진
- * - Cloud SQL 모드: /api/upload 단일 왕복 초고속 업로드 + 0ms 낙관적 로컬 미리보기
- * - 정적(GAS) 모드: WebP/JPEG 고속 압축 + Google Drive 이어 올리기(Resumable Upload)
- * - 최근 공유한 사진 히스토리(메모리) 제공 -> 카카오톡 스타일 첨부 시트 연동
+ * - Cloud SQL 모드: /api/upload 단일 왕복 XHR 업로드 + 0ms 원형 미리보기 & 테두리 퍼센트 링
+ * - 정적(GAS) 모드: Google Drive Resumable 직접 XHR PUT + CORS 차단 시 uploadChunkRelay 자동 폴백
+ * - 최근 공유 사진 히스토리(메모리) 제공 -> 카카오톡 스타일 첨부 시트 연동
  */
 import { callApi, detectBackendMode, getBackendModeSync } from './api.js';
 import { getFreshIdToken } from './firebase-client.js';
-import { kvSet, kvDel } from './store.js';
 
-const CHUNK_SIZE = 2 * 1024 * 1024; // 2MB 청크 (기존 1MB 대비 GAS 업로드 2배 고속화)
+const DIRECT_CHUNK_SIZE = 4 * 1024 * 1024; // 4MB (256KB * 16 — Google Drive Resumable 규격)
+const RELAY_CHUNK_SIZE = 1024 * 1024;      // 1MB (256KB * 4 — Apps Script base64 릴레이 안전 크기)
 const recentMediaItems = [];
 const localBlobByFileKey = new Map();
 
@@ -69,7 +69,6 @@ export function resolveFileUrl(msgOrId, { rawText = false } = {}) {
   if (s.startsWith('data:') || s.startsWith('blob:') || s.startsWith('https://') || s.startsWith('http://')) {
     return s;
   }
-  // Google Drive 파일 ID 폴백
   return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(s)}`;
 }
 
@@ -77,6 +76,8 @@ export function resolveFileUrl(msgOrId, { rawText = false } = {}) {
 export function resolveImagePreviewUrl(msg) {
   if (!msg) return '';
   if (msg._localUrl) return msg._localUrl;
+  const cached = getLocalBlobUrl(msg.fileId || msg.clientMsgId);
+  if (cached) return cached;
   const direct = String(msg.fileUrl || '').trim();
   if (direct) return direct;
   const fid = String(msg.fileId || '').trim();
@@ -117,15 +118,18 @@ export async function compressImageIfNeeded(file, maxDim = 1600, quality = 0.82)
       outExt = '.jpg';
     }
     if (!blob || blob.size >= file.size * 0.96) return file;
-    const nextName = (file.name || 'image').replace(/\.[^.]+$/, outExt);
+    const baseName = file.name || 'image';
+    const nextName = /\.[^.]+$/.test(baseName) ? baseName.replace(/\.[^.]+$/, outExt) : `${baseName}${outExt}`;
     return new File([blob], nextName, { type: outMime });
   } catch {
     return file;
   }
 }
 
-/** 프로필 사진용 정사각형 256x256 초경량 압축 Data URL 생성 */
-export async function compressAvatarImage(fileOrCanvas, size = 256) {
+export { compressImageIfNeeded as resizeImageFile };
+
+/** 프로필 사진용 정사각형 192x192 초경량 압축 Data URL 생성 (Google Sheets/PostgreSQL 모두 호환) */
+export async function compressAvatarImage(fileOrCanvas, size = 192) {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -149,17 +153,15 @@ export async function compressAvatarImage(fileOrCanvas, size = 256) {
 
   let dataUrl = '';
   try {
-    dataUrl = canvas.toDataURL('image/webp', 0.82);
+    dataUrl = canvas.toDataURL('image/webp', 0.78);
     if (!dataUrl.startsWith('data:image/webp')) {
-      dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+      dataUrl = canvas.toDataURL('image/jpeg', 0.8);
     }
   } catch {
-    dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+    dataUrl = canvas.toDataURL('image/jpeg', 0.8);
   }
   return dataUrl;
 }
-
-export { compressImageIfNeeded as resizeImageFile };
 
 const RING_RADIUS = 60;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
@@ -252,7 +254,8 @@ export function createCircularUploadPreview(msg, filetypeIconFn = null) {
 export function updateCircularUploadProgress(clientMsgId, fraction) {
   if (!clientMsgId || typeof document === 'undefined') return;
   const pct = Math.max(0, Math.min(100, Math.round(Number(fraction || 0) * 100)));
-  const nodes = document.querySelectorAll(`[data-upload-ring="${CSS.escape(String(clientMsgId))}"]`);
+  const selector = `[data-upload-ring="${String(clientMsgId).replace(/"/g, '\\"')}"]`;
+  const nodes = document.querySelectorAll(selector);
   nodes.forEach((box) => {
     const fill = box.querySelector('.upload-ring-fill');
     const pctEl = box.querySelector('.upload-ring-pct');
@@ -266,16 +269,22 @@ export function updateCircularUploadProgress(clientMsgId, fraction) {
   });
 }
 
-function fileToBase64(file) {
+function blobToDataUrl(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
     reader.onerror = () => reject(new Error('파일을 읽지 못했습니다.'));
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(blob);
   });
 }
 
-/** XHR 기반 실시간 바이트 진행률 업로드 */
+async function blobToRawBase64(blob) {
+  const dataUrl = await blobToDataUrl(blob);
+  const idx = dataUrl.indexOf(',');
+  return idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl;
+}
+
+/** XHR 기반 Cloud SQL JSON 업로드 (실시간 바이트 진행률) */
 function xhrJsonUpload(url, payload, idToken, { onUploadRatio, signal } = {}) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -321,8 +330,59 @@ function xhrJsonUpload(url, payload, idToken, { onUploadRatio, signal } = {}) {
   });
 }
 
+/** XHR 기반 Google Drive Resumable 직접 청크 PUT (실시간 진행률 + CORS 감지) */
+function xhrDrivePutChunk(uploadUrl, chunk, mimeType, contentRange, { onChunkRatio, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', uploadUrl, true);
+    xhr.setRequestHeader('Content-Type', mimeType);
+    xhr.setRequestHeader('Content-Range', contentRange);
+    xhr.responseType = 'text';
+
+    if (signal) {
+      if (signal.aborted) {
+        xhr.abort();
+        reject(Object.assign(new Error('업로드가 취소되었습니다.'), { aborted: true }));
+        return;
+      }
+      signal.addEventListener(
+        'abort',
+        () => {
+          xhr.abort();
+          reject(Object.assign(new Error('업로드가 취소되었습니다.'), { aborted: true }));
+        },
+        { once: true }
+      );
+    }
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0 && typeof onChunkRatio === 'function') {
+        onChunkRatio(Math.min(1, ev.loaded / ev.total));
+      }
+    };
+
+    xhr.onload = () => {
+      const range = xhr.getResponseHeader('Range') || '';
+      let json = null;
+      if (xhr.status >= 200 && xhr.status < 300 && xhr.responseText) {
+        try {
+          json = JSON.parse(xhr.responseText);
+        } catch {}
+      }
+      resolve({ status: xhr.status, range, json });
+    };
+    // status 0 / onerror 는 대부분 브라우저 CORS 차단 -> 릴레이로 자동 전환
+    xhr.onerror = () => reject(Object.assign(new Error('CORS_OR_NETWORK'), { corsLikely: true }));
+    xhr.ontimeout = () => reject(Object.assign(new Error('TIMEOUT'), { corsLikely: true }));
+    xhr.timeout = 90000;
+    xhr.send(chunk);
+  });
+}
+
 /**
- * 초고속 파일 업로드 (Cloud SQL: /api/upload 단일 왕복 XHR 진행률 / GAS: Drive 이어 올리기)
+ * 초고속 파일 업로드
+ * - Cloud SQL 모드: /api/upload 단일 왕복 XHR 진행률
+ * - GAS(GitHub Pages) 모드: Drive Resumable 직접 PUT (XHR 진행률) + CORS 차단 시 uploadChunkRelay 자동 폴백
  */
 export async function uploadFileToRoom({
   roomId,
@@ -334,6 +394,13 @@ export async function uploadFileToRoom({
   signal = null,
   imageMaxDim = 1600,
 }) {
+  if (!file) {
+    return { ok: false, error: '전송할 파일이 없습니다.' };
+  }
+  if (file.size === 0) {
+    return { ok: false, error: '빈 파일(0바이트)은 전송할 수 없습니다.' };
+  }
+
   const clientMsgId = crypto.randomUUID ? crypto.randomUUID() : `cid_${Date.now()}_${Math.random()}`;
   const isImg = file.type?.startsWith('image/');
   const rawPreviewUrl = isImg ? URL.createObjectURL(file) : '';
@@ -371,7 +438,7 @@ export async function uploadFileToRoom({
       mimeType: file.type || 'application/octet-stream',
       _localUrl: rawPreviewUrl,
       _pending: true,
-      _uploadPct: 6,
+      _uploadPct: 5,
       createdAt: Date.now(),
       reactions: [],
     };
@@ -380,25 +447,28 @@ export async function uploadFileToRoom({
 
   emitProgress(0.08);
   const prepared = await compressImageIfNeeded(file, imageMaxDim, 0.82);
-  emitProgress(0.18);
+  const finalMime = prepared.type || file.type || 'application/octet-stream';
+  const finalName = prepared.name || file.name || 'file';
+  emitProgress(0.16);
 
   const mode = (await detectBackendMode()) || getBackendModeSync();
 
+  /* ==================== 1) Cloud SQL + Express 모드 ==================== */
   if (mode === 'cloudsql') {
     const idToken = await getFreshIdToken(false);
     if (!idToken) {
       return { ok: false, clientMsgId, error: '로그인이 필요합니다.' };
     }
-    const dataBase64 = await fileToBase64(prepared);
-    emitProgress(0.28);
+    const dataBase64 = await blobToDataUrl(prepared);
+    emitProgress(0.26);
 
     try {
       const { ok, json } = await xhrJsonUpload(
         '/api/upload',
         {
           roomId,
-          fileName: prepared.name || file.name || 'file',
-          mimeType: prepared.type || file.type || 'application/octet-stream',
+          fileName: finalName,
+          mimeType: finalMime,
           caption,
           replyToSeq,
           clientMsgId,
@@ -407,7 +477,7 @@ export async function uploadFileToRoom({
         idToken,
         {
           signal,
-          onUploadRatio: (r) => emitProgress(0.28 + r * 0.68),
+          onUploadRatio: (r) => emitProgress(0.26 + r * 0.7),
         }
       );
       if (!ok || !json.ok) {
@@ -417,9 +487,9 @@ export async function uploadFileToRoom({
         clientMsgId,
         fileId: json.data?.fileId,
         fileUrl: json.data?.fileUrl,
-        fileName: json.data?.fileName,
-        fileSize: json.data?.fileSize,
-        mimeType: json.data?.mimeType,
+        fileName: json.data?.fileName || finalName,
+        fileSize: json.data?.fileSize || prepared.size,
+        mimeType: json.data?.mimeType || finalMime,
       };
       if (rawPreviewUrl && msg.fileId) {
         registerLocalBlobUrl(msg.fileId, rawPreviewUrl);
@@ -431,75 +501,131 @@ export async function uploadFileToRoom({
     }
   }
 
-  // 정적 호스팅(GAS) 모드: Google Drive 고속 청크 업로드
+  /* ==================== 2) 정적 호스팅(GAS + Google Drive) 모드 ==================== */
   const createRes = await callApi('createUpload', {
     roomId,
-    fileName: prepared.name,
-    mimeType: prepared.type || 'application/octet-stream',
-    fileSize: prepared.size,
+    fileName: finalName,
+    mimeType: finalMime,
+    size: prepared.size, // GAS Files.gs 필수 파라미터명: size
+    origin: typeof location !== 'undefined' ? location.origin : '',
   });
-  if (!createRes.ok) {
-    return { ok: false, clientMsgId, error: createRes.error?.message || '업로드 세션 생성 실패' };
+  if (!createRes.ok || !createRes.data?.uploadUrl) {
+    return {
+      ok: false,
+      clientMsgId,
+      error: createRes.error?.message || '업로드 세션 생성 실패',
+    };
   }
 
-  const { uploadUrl, uploadKey } = createRes.data;
+  const uploadUrl = createRes.data.uploadUrl;
   const total = prepared.size;
   let offset = 0;
   let driveFileId = null;
+  let useRelay = false;
 
-  await kvSet(`up_${uploadKey}`, { roomId, fileName: prepared.name, uploadUrl, offset: 0, total });
+  emitProgress(0.22);
 
   while (offset < total) {
-    const end = Math.min(offset + CHUNK_SIZE, total);
+    const chunkLimit = useRelay ? RELAY_CHUNK_SIZE : DIRECT_CHUNK_SIZE;
+    const end = Math.min(offset + chunkLimit, total);
     const chunk = prepared.slice(offset, end);
     const contentRange = `bytes ${offset}-${end - 1}/${total}`;
 
-    let res;
-    try {
-      res = await fetch(uploadUrl, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': prepared.type || 'application/octet-stream',
-          'Content-Range': contentRange,
-        },
-        body: chunk,
-        signal: signal || undefined,
-      });
-    } catch {
-      return { ok: false, clientMsgId, resumable: true, uploadKey, error: '네트워크 연결이 끊어졌습니다.' };
+    if (!useRelay) {
+      try {
+        const putRes = await xhrDrivePutChunk(uploadUrl, chunk, finalMime, contentRange, {
+          signal,
+          onChunkRatio: (r) => {
+            const loadedBytes = offset + (end - offset) * r;
+            emitProgress(0.22 + (loadedBytes / total) * 0.7);
+          },
+        });
+        if (putRes.status === 308) {
+          offset = putRes.range ? Number(putRes.range.split('-')[1]) + 1 : end;
+          emitProgress(0.22 + (offset / total) * 0.7);
+          continue;
+        }
+        if (putRes.status === 200 || putRes.status === 201) {
+          driveFileId = putRes.json?.id || null;
+          offset = total;
+          emitProgress(0.93);
+          break;
+        }
+        // 403/400 등 직접 PUT 거절 시 릴레이 자동 전환 시도
+        useRelay = true;
+      } catch (err) {
+        if (err?.aborted) {
+          return { ok: false, clientMsgId, error: '업로드가 취소되었습니다.' };
+        }
+        // CORS 차단 또는 네트워크 오류 -> GAS uploadChunkRelay로 즉시 폴백
+        useRelay = true;
+      }
     }
 
-    if (res.status === 308) {
-      const range = res.headers.get('Range');
-      offset = range ? Number(range.split('-')[1]) + 1 : end;
-      emitProgress(0.2 + (offset / total) * 0.72);
-      await kvSet(`up_${uploadKey}`, { roomId, fileName: prepared.name, uploadUrl, offset, total });
-    } else if (res.ok) {
-      const json = await res.json();
-      driveFileId = json.id;
-      offset = total;
-      emitProgress(0.95);
-    } else {
-      return { ok: false, clientMsgId, error: `업로드 오류 (HTTP ${res.status})` };
+    if (useRelay) {
+      // 릴레이 청크 크기로 재조정 (256KB 배수 유지)
+      const relayEnd = Math.min(offset + RELAY_CHUNK_SIZE, total);
+      const relayChunk = prepared.slice(offset, relayEnd);
+      const relayRange = `bytes ${offset}-${relayEnd - 1}/${total}`;
+      const base64Data = await blobToRawBase64(relayChunk);
+
+      const relayRes = await callApi(
+        'uploadChunkRelay',
+        {
+          uploadUrl,
+          contentRange: relayRange,
+          base64Data,
+          mimeType: finalMime,
+        },
+        { retries: 1 }
+      );
+
+      if (!relayRes.ok || !relayRes.data) {
+        return {
+          ok: false,
+          clientMsgId,
+          error: relayRes.error?.message || '파일 전송 중 오류가 발생했습니다.',
+        };
+      }
+
+      if (relayRes.data.status === 308) {
+        const range = String(relayRes.data.range || '');
+        offset = range ? Number(range.split('-')[1]) + 1 : relayEnd;
+        emitProgress(0.22 + (offset / total) * 0.7);
+      } else if (relayRes.data.fileId) {
+        driveFileId = relayRes.data.fileId;
+        offset = total;
+        emitProgress(0.93);
+      } else {
+        return { ok: false, clientMsgId, error: '파일 업로드 완료 응답을 받지 못했습니다.' };
+      }
     }
+  }
+
+  if (!driveFileId) {
+    return { ok: false, clientMsgId, error: '업로드된 파일 ID를 확인하지 못했습니다.' };
   }
 
   const finRes = await callApi('finalizeUpload', {
     roomId,
     fileId: driveFileId,
-    fileName: prepared.name,
-    mimeType: prepared.type || 'application/octet-stream',
+    fileName: finalName,
+    mimeType: finalMime,
     fileSize: prepared.size,
     caption,
     replyToSeq,
     clientMsgId,
   });
-  await kvDel(`up_${uploadKey}`);
-  if (!finRes.ok) {
+
+  if (!finRes.ok || !finRes.data?.message) {
     return { ok: false, clientMsgId, error: finRes.error?.message || '파일 메시지 확정 실패' };
   }
+
   emitProgress(1);
   if (rawPreviewUrl && driveFileId) registerLocalBlobUrl(driveFileId, rawPreviewUrl);
-  return { ok: true, clientMsgId, message: { ...finRes.data.message, _localUrl: rawPreviewUrl || undefined } };
+  return {
+    ok: true,
+    clientMsgId,
+    message: { ...finRes.data.message, _localUrl: rawPreviewUrl || undefined },
+  };
 }
-

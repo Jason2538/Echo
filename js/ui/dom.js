@@ -128,6 +128,15 @@ function hashColorPair(seed = '') {
   return AVATAR_GRADIENTS[h % AVATAR_GRADIENTS.length];
 }
 
+function resolveAvatarSrc(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.startsWith('/api/files/') || s.startsWith('data:') || s.startsWith('blob:') || s.startsWith('https://') || s.startsWith('http://') || s.startsWith('./') || s.startsWith('/')) {
+    return s;
+  }
+  return `https://drive.google.com/thumbnail?id=${encodeURIComponent(s)}&sz=w256`;
+}
+
 /** 기본 프로필 아바타 생성 (이름 첫 글자 + 파스텔 그라데이션 + 선택적 온라인 상태 점) */
 export function avatarEl({ id = '', name = '?', avatarUrl = '', size = 'md', presence = null }) {
   const [c1, c2] = hashColorPair(id || name);
@@ -135,11 +144,18 @@ export function avatarEl({ id = '', name = '?', avatarUrl = '', size = 'md', pre
     className: `avatar avatar-${size}`,
     style: { background: `linear-gradient(135deg, ${c1}, ${c2})` },
   });
-  if (avatarUrl) {
-    circle.appendChild(el('img', { src: avatarUrl, alt: name, loading: 'lazy' }));
+  const src = resolveAvatarSrc(avatarUrl);
+  const initial = (name || '?').trim().charAt(0).toUpperCase() || '?';
+  if (src) {
+    const img = el('img', { src, alt: name, loading: 'lazy' });
+    img.referrerPolicy = 'no-referrer';
+    img.addEventListener('error', () => {
+      img.remove();
+      circle.textContent = initial;
+    });
+    circle.appendChild(img);
   } else {
-    const ch = (name || '?').trim().charAt(0).toUpperCase();
-    circle.textContent = ch || '?';
+    circle.textContent = initial;
   }
   if (!presence) return circle;
   return el(
