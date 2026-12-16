@@ -18,6 +18,7 @@ import {
   playChime,
 } from './ui/dom.js';
 import { uploadFileToRoom, resizeImageFile } from './upload.js';
+import { VISUAL_ASSETS, createEditorialArtwork } from './ui/visual-assets.js';
 
 let appleTab = 'rooms'; // 'rooms' | 'friends'
 
@@ -65,10 +66,14 @@ export function renderAppleApp({
         listWrap.appendChild(
           el(
             'div',
-            { style: { textAlign: 'center', padding: '54px 20px', color: 'var(--apple-sub)' } },
-            el('img', { src: 'assets/illustrations/empty-chats.svg', style: { width: '130px', margin: '0 auto 12px' } }),
-            el('div', { style: { fontWeight: '700', color: 'var(--apple-text)', marginBottom: '4px' }, text: '아직 대화가 없어요' }),
-            el('div', { style: { fontSize: '13.5px' }, text: '오른쪽 위 + 버튼으로 친구와 대화를 시작해 보세요.' })
+            { className: 'empty-editorial-state compact' },
+            createEditorialArtwork({
+              src: VISUAL_ASSETS.emptyChats,
+              alt: '아직 대화가 없습니다',
+              width: '190px',
+            }),
+            el('div', { className: 'empty-editorial-title', text: '아직 대화가 없어요' }),
+            el('div', { className: 'empty-editorial-desc', text: '오른쪽 위 + 버튼으로 친구와 대화를 시작해 보세요.' })
           )
         );
       } else {
@@ -120,10 +125,14 @@ export function renderAppleApp({
         listWrap.appendChild(
           el(
             'div',
-            { style: { textAlign: 'center', padding: '54px 20px', color: 'var(--apple-sub)' } },
-            el('img', { src: 'assets/illustrations/empty-friends.svg', style: { width: '130px', margin: '0 auto 12px' } }),
-            el('div', { style: { fontWeight: '700', color: 'var(--apple-text)', marginBottom: '4px' }, text: '친구가 아직 없어요' }),
-            el('div', { style: { fontSize: '13.5px' }, text: '오른쪽 위 버튼으로 아이디를 입력해 친구를 추가하세요.' })
+            { className: 'empty-editorial-state compact' },
+            createEditorialArtwork({
+              src: VISUAL_ASSETS.emptyFriends,
+              alt: '친구가 아직 없습니다',
+              width: '190px',
+            }),
+            el('div', { className: 'empty-editorial-title', text: '친구가 아직 없어요' }),
+            el('div', { className: 'empty-editorial-desc', text: '오른쪽 위 버튼으로 아이디를 입력해 친구를 추가하세요.' })
           )
         );
       } else {
@@ -253,19 +262,17 @@ export function renderAppleApp({
     detailPane.appendChild(
       el(
         'div',
-        {
-          style: {
-            flex: '1',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: 'var(--apple-sub)',
-            gap: '10px',
-          },
-        },
-        el('img', { src: 'assets/app-icon/icon-192.png', style: { width: '64px', height: '64px', borderRadius: '16px', opacity: '0.85' } }),
-        el('div', { style: { fontSize: '16px', fontWeight: '600', color: 'var(--apple-text)' }, text: '대화방을 선택해 주세요' })
+        { className: 'empty-editorial-state', style: { flex: '1', justifyContent: 'center' } },
+        createEditorialArtwork({
+          src: VISUAL_ASSETS.emptyChats,
+          alt: '대화방을 선택해 주세요',
+          width: '240px',
+        }),
+        el('div', { className: 'empty-editorial-title', text: '대화방을 선택해 주세요' }),
+        el('div', {
+          className: 'empty-editorial-desc',
+          text: '왼쪽 목록에서 대화를 고르거나 새 그룹 채팅을 시작해 보세요.',
+        })
       )
     );
   } else {

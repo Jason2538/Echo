@@ -6,7 +6,7 @@
  * - Stale-While-Revalidate + 푸시 인박스로 알림 클릭 시 0초에 가까운 즉시 화면 복원
  */
 
-const CACHE_VERSION = 'echo-shell-v13';
+const CACHE_VERSION = 'echo-shell-v16';
 const PUSH_INBOX_CACHE = 'echo-push-inbox-v1';
 const PUSH_INBOX_KEY = './__echo_push_inbox__.json';
 const RESUB_FLAG_KEY = './__echo_resub_needed__.json';
@@ -361,7 +361,16 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_VERSION)
-      .then((cache) => cache.addAll(STATIC_SHELL))
+      .then((cache) =>
+        Promise.allSettled(
+          STATIC_SHELL.map((rel) => {
+            const req = new Request(resolveAssetUrl(rel), { cache: 'no-cache' });
+            return fetch(req).then((res) => {
+              if (res && res.ok) return cache.put(resolveAssetUrl(rel), res);
+            });
+          })
+        )
+      )
       .catch(() => {})
   );
   self.skipWaiting();
@@ -379,6 +388,14 @@ self.addEventListener('activate', (event) => {
         )
       )
       .then(() => self.clients.claim())
+      .then(async () => {
+        const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        for (const c of clients) {
+          try {
+            c.postMessage({ type: 'SW_UPDATED', version: CACHE_VERSION });
+          } catch {}
+        }
+      })
   );
 });
 
@@ -388,6 +405,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
   if (
+    url.pathname.startsWith('/api/') ||
     url.hostname.includes('script.google.com') ||
     url.hostname.includes('googleusercontent.com') ||
     url.hostname.includes('googleapis.com') ||
@@ -398,7 +416,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (url.pathname.includes('/gas/')) {
-    event.respondWith(fetch(req).catch(() => caches.match(req)));
+    event.respondWith(fetch(new Request(req, { cache: 'no-cache' })).catch(() => caches.match(req)));
     return;
   }
 
@@ -418,29 +436,36 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 앱 셸(HTML/JS/CSS) Stale-While-Revalidate:
-  // 알림 클릭/앱 실행 시 캐시에서 즉시(<20ms) 화면을 띄우고 백그라운드에서 최신 버전 갱신
-  const cacheKey = req.mode === 'navigate' ? resolveAssetUrl('./index.html') : req;
+  // 앱 셸(HTML/JS/CSS): 900ms 고속 Network-First (항상 최신 코드 즉시 반영 + 오프라인/지연 시 캐시 폴백)
+  const cacheKey = req.mode === 'navigate' ? resolveAssetUrl('./index.html') : req.url;
   event.respondWith(
     caches.open(CACHE_VERSION).then(async (cache) => {
       const cached =
         (await cache.match(cacheKey)) ||
         (req.mode === 'navigate' ? await cache.match(resolveAssetUrl('./')) : null);
 
-      const networkPromise = fetch(req)
+      const networkPromise = fetch(new Request(req, { cache: 'no-cache' }))
         .then((res) => {
           if (res && res.ok) {
             cache.put(cacheKey, res.clone());
           }
           return res;
         })
-        .catch(() => cached);
+        .catch(() => null);
 
-      if (cached) {
-        event.waitUntil(networkPromise);
-        return cached;
+      if (!cached) {
+        const net = await networkPromise;
+        return net || new Response('Offline', { status: 503 });
       }
-      return networkPromise;
+
+      // 네트워크가 900ms 이내에 응답하면 항상 최신 파일 사용, 느리거나 오프라인이면 캐시 즉시 반환
+      const fastNet = await Promise.race([
+        networkPromise,
+        new Promise((resolve) => setTimeout(() => resolve(null), 900)),
+      ]);
+      if (fastNet && fastNet.ok) return fastNet;
+      event.waitUntil(networkPromise);
+      return cached;
     })
   );
 });

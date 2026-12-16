@@ -1,6 +1,5 @@
 /* ==========================================================================
-   Echo 애플(iOS / iMessage) 전용 디자인 스타일시트
-   - :root[data-style="apple"] 활성화 시 적용
+   Echo 애플(iOS / iMessage) 전용 디자인 스타일시트 — 유체 스프링 & 글래스 크롬
    ========================================================================== */
 
 :root[data-style="apple"] {
@@ -8,19 +7,19 @@
   --apple-grouped: #F2F2F7;
   --apple-card: #FFFFFF;
   --apple-elevated: #FFFFFF;
-  --apple-input: rgba(118, 118, 128, 0.12);
-  --apple-chrome: rgba(255, 255, 255, 0.78);
-  --apple-tabbar: rgba(249, 249, 249, 0.86);
+  --apple-input: rgba(118, 118, 128, 0.11);
+  --apple-chrome: rgba(255, 255, 255, 0.82);
+  --apple-tabbar: rgba(249, 249, 249, 0.88);
   --apple-text: #000000;
   --apple-sub: #8E8E93;
   --apple-accent: #007AFF;
   --apple-bubble-me: #007AFF;
   --apple-bubble-other: #E9E9EB;
   --apple-bubble-other-text: #000000;
-  --apple-sep: rgba(60, 60, 67, 0.16);
+  --apple-sep: rgba(60, 60, 67, 0.14);
   --apple-danger: #FF3B30;
   --apple-success: #34C759;
-  --apple-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --apple-spring: cubic-bezier(0.16, 1, 0.3, 1);
 
   --bg-primary: var(--apple-bg);
   --bg-card: var(--apple-card);
@@ -42,21 +41,20 @@
   --apple-card: #1C1C1E;
   --apple-elevated: #2C2C2E;
   --apple-input: rgba(118, 118, 128, 0.24);
-  --apple-chrome: rgba(22, 22, 24, 0.78);
-  --apple-tabbar: rgba(24, 24, 26, 0.86);
+  --apple-chrome: rgba(20, 20, 22, 0.82);
+  --apple-tabbar: rgba(22, 22, 24, 0.88);
   --apple-text: #FFFFFF;
   --apple-sub: #8E8E93;
   --apple-accent: #0A84FF;
   --apple-bubble-me: #0A84FF;
   --apple-bubble-other: #26252A;
   --apple-bubble-other-text: #FFFFFF;
-  --apple-sep: rgba(84, 84, 88, 0.42);
+  --apple-sep: rgba(84, 84, 88, 0.38);
   --apple-danger: #FF453A;
   --apple-success: #30D158;
   color-scheme: dark;
 }
 
-/* 애플 앱 컨테이너 (데스크톱에서도 깔끔한 중앙 카드 또는 풀스크린) */
 .apple-shell {
   position: relative;
   width: 100%;
@@ -73,7 +71,7 @@
     flex-direction: row;
   }
   .apple-sidebar-pane {
-    width: 340px;
+    width: 344px;
     flex-shrink: 0;
     border-right: 0.5px solid var(--apple-sep);
     position: relative;
@@ -115,14 +113,14 @@
     background: var(--apple-bg);
     transform: translate3d(100%, 0, 0);
     will-change: transform;
-    transition: transform 320ms var(--apple-spring);
+    transition: transform 360ms var(--apple-spring);
     display: flex;
     flex-direction: column;
     overflow: hidden;
   }
   .apple-detail-pane.open {
     transform: translate3d(0, 0, 0);
-    box-shadow: -10px 0 30px rgba(0, 0, 0, 0.16);
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.2);
   }
 }
 
@@ -135,15 +133,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: calc(46px + var(--safe-top));
+  min-height: calc(48px + var(--safe-top));
   padding: var(--safe-top) 12px 0;
   background: var(--apple-chrome);
-  backdrop-filter: saturate(180%) blur(20px);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(22px);
+  -webkit-backdrop-filter: saturate(180%) blur(22px);
   border-bottom: 0.5px solid var(--apple-sep);
 }
 
 .apple-nav-title {
+  font-family: var(--font-display);
   font-size: 17px;
   font-weight: 600;
   letter-spacing: -0.015em;
@@ -156,7 +155,8 @@
 
 .apple-large-title {
   margin: 0;
-  padding: 10px 18px 8px;
+  padding: 12px 18px 8px;
+  font-family: var(--font-display);
   font-size: calc(32px * var(--font-scale));
   font-weight: 700;
   letter-spacing: -0.025em;
@@ -196,10 +196,10 @@
   width: 100%;
   box-sizing: border-box;
   flex-shrink: 0;
-  padding: 11px 16px;
+  padding: 12px 16px;
   text-align: left;
   position: relative;
-  transition: background-color 140ms ease, transform 150ms var(--apple-spring);
+  transition: background-color 150ms ease, transform 180ms var(--apple-spring);
 }
 
 .apple-room-cell:hover,
@@ -208,7 +208,7 @@
 }
 
 .apple-room-cell:active {
-  transform: scale(0.985);
+  transform: scale(0.984);
 }
 
 .apple-room-cell + .apple-room-cell::before {
@@ -233,6 +233,7 @@
 
 .apple-row-time {
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--apple-sub);
   flex-shrink: 0;
   white-space: nowrap;
@@ -258,11 +259,11 @@
   z-index: 30;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  height: calc(54px + var(--safe-bottom));
+  height: calc(56px + var(--safe-bottom));
   padding-bottom: var(--safe-bottom);
   background: var(--apple-tabbar);
-  backdrop-filter: saturate(180%) blur(20px);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(22px);
+  -webkit-backdrop-filter: saturate(180%) blur(22px);
   border-top: 0.5px solid var(--apple-sep);
 }
 
@@ -272,14 +273,15 @@
   align-items: center;
   justify-content: center;
   gap: 2px;
+  min-height: 44px;
   font-size: 11px;
   font-weight: 500;
   color: var(--apple-sub);
-  transition: color 160ms ease, transform 140ms var(--apple-spring);
+  transition: color 160ms ease, transform 160ms var(--apple-spring);
 }
 
 .apple-tab-btn:active {
-  transform: scale(0.92);
+  transform: scale(0.9);
 }
 
 .apple-tab-btn.active {
@@ -296,13 +298,12 @@
 
 .apple-date-pill {
   width: fit-content;
-  margin: 12px auto 10px;
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: var(--apple-input);
+  margin: 14px auto 10px;
+  padding: 3px 10px;
   color: var(--apple-sub);
   font-size: 12px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .apple-msg-row {
@@ -314,15 +315,15 @@
 }
 
 .apple-msg-row.msg-enter {
-  animation: appleBubblePop 260ms var(--apple-spring) both;
+  animation: appleBubblePop 300ms var(--apple-spring) both;
 }
 
 .apple-msg-row.is-pending .apple-bubble {
-  opacity: 0.78;
+  opacity: 0.72;
 }
 
 @keyframes appleBubblePop {
-  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.96); }
+  from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.95); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 
@@ -350,7 +351,7 @@
   padding: 9px 14px;
   border-radius: 19px;
   font-size: calc(15.5px * var(--font-scale));
-  line-height: 1.4;
+  line-height: 1.42;
   word-break: break-word;
   white-space: pre-wrap;
   user-select: text;
@@ -390,12 +391,14 @@
 .apple-unread {
   font-size: 11.5px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   color: var(--apple-accent);
   line-height: 1;
 }
 
 .apple-time {
   font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
   color: var(--apple-sub);
   white-space: nowrap;
 }
@@ -409,6 +412,7 @@
   border-radius: 19px;
   border-bottom-left-radius: 5px;
   background: var(--apple-bubble-other);
+  animation: appleBubblePop 260ms var(--apple-spring) both;
 }
 
 /* iOS 캡슐 입력창 */
@@ -416,8 +420,8 @@
   flex-shrink: 0;
   padding: 8px 12px calc(10px + var(--safe-bottom));
   background: var(--apple-chrome);
-  backdrop-filter: saturate(180%) blur(20px);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(22px);
+  -webkit-backdrop-filter: saturate(180%) blur(22px);
   border-top: 0.5px solid var(--apple-sep);
 }
 
@@ -436,6 +440,11 @@
   border-radius: 20px;
   background: var(--apple-card);
   border: 1px solid var(--apple-sep);
+  transition: border-color 180ms ease;
+}
+
+.apple-pill-input:focus-within {
+  border-color: var(--apple-accent);
 }
 
 .apple-pill-input textarea {
@@ -458,10 +467,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transform: scale(0.65);
+  transform: scale(0.6);
   opacity: 0;
   pointer-events: none;
-  transition: transform 200ms var(--apple-spring), opacity 160ms ease;
+  transition: transform 240ms var(--ease-bounce), opacity 180ms ease;
 }
 
 .apple-send-circle.ready {
@@ -471,5 +480,5 @@
 }
 
 .apple-send-circle.ready:active {
-  transform: scale(0.88);
+  transform: scale(0.86);
 }

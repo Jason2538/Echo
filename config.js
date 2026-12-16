@@ -4,7 +4,7 @@
  */
 export const CONFIG = {
   APP_NAME: 'Echo',
-  APP_VERSION: '1.2.0',
+  APP_VERSION: '2.1.0',
 
   // false: 실제 Google Apps Script 백엔드 연동
   MOCK_MODE: false,

@@ -170,6 +170,14 @@ export async function registerServiceWorker() {
           if (onPushReceivedCallback) onPushReceivedCallback(data);
         } else if (data.type === 'PUSH_SUBSCRIPTION_CHANGED') {
           ensurePushSynced({ silent: true });
+        } else if (data.type === 'SW_UPDATED' && data.version) {
+          try {
+            const key = `echo_sw_reloaded_${data.version}`;
+            if (!sessionStorage.getItem(key)) {
+              sessionStorage.setItem(key, '1');
+              location.reload();
+            }
+          } catch {}
         }
       });
     }

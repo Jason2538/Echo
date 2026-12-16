@@ -1,27 +1,59 @@
 /**
- * 로그인·회원가입 화면 (실제 GAS Auth.gs 연동)
- * - lsj0503 계정 로그인 즉시 지원 (서버 마이그레이션 전에도 자동 호환) + lee0503 로그인 차단
- * - 자동 로그인 유지 옵션 (기본 꺼짐 → 첫 접속 및 새 방문 시 로그인 화면 표시)
- * - Chrome / Android / iOS PWA 앱 설치 안내 및 원클릭 설치 버튼 포함
+ * Echo 로그인 화면 — Google 계정 즉시 로그인 + 에디토리얼 비주얼 쇼케이스
+ * - Firebase Auth Google Sign-In(signInWithPopup)으로 비밀번호 입력 없이 1탭 즉시 로그인
+ * - 데스크톱 2단 에디토리얼 분할 + 모바일 몰입형 카드 레이아웃
+ * - PWA 원클릭 설치 배너 포함
  */
-import { callApi, setToken } from './api.js';
+import { signInWithGoogle, logOutFirebase } from '../src/lib/firebase.ts';
+import { callApi } from './api.js';
 import { el, icon, showToast } from './ui/dom.js';
+import { VISUAL_ASSETS } from './ui/visual-assets.js';
 import {
   canInstallPwa,
   promptPwaInstall,
   onPwaInstallStateChange,
   isIosSafariNotInstalled,
 } from './push.js';
-import { getAdminConfigRealtime, getUserAdminOverride } from './realtime-fb.js';
 
-/** 로그인 / 회원가입 화면 렌더링 */
+function createGoogleMark() {
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '18');
+  svg.setAttribute('height', '18');
+  svg.setAttribute('aria-hidden', 'true');
+  const paths = [
+    {
+      d: 'M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z',
+      fill: '#4285F4',
+    },
+    {
+      d: 'M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z',
+      fill: '#34A853',
+    },
+    {
+      d: 'M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z',
+      fill: '#FBBC05',
+    },
+    {
+      d: 'M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z',
+      fill: '#EA4335',
+    },
+  ];
+  for (const p of paths) {
+    const path = document.createElementNS(svgNS, 'path');
+    path.setAttribute('d', p.d);
+    path.setAttribute('fill', p.fill);
+    svg.appendChild(path);
+  }
+  return svg;
+}
+
 export function renderAuthScreen({ onLoginSuccess }) {
-  let mode = 'login'; // login | signup
   let busy = false;
-  let rememberMe = false;
   const root = el('div', { className: 'auth-screen scroll-y' });
 
-  const installSlot = el('div');
+  const installSlot = el('div', { className: 'auth-install-slot' });
 
   const renderInstallSlot = () => {
     installSlot.innerHTML = '';
@@ -33,22 +65,25 @@ export function renderAuthScreen({ onLoginSuccess }) {
           el(
             'div',
             { style: { flex: '1', minWidth: '0' } },
-            el('div', { style: { fontWeight: '700' }, text: 'Echo 앱으로 설치' }),
-            el('div', { style: { fontSize: '11.5px', color: 'var(--text-secondary)' }, text: '홈 화면에서 앱처럼 바로 실행하고 알림을 받으세요' })
+            el('div', { style: { fontWeight: '700', fontSize: '13px' }, text: 'Echo 앱으로 설치' }),
+            el('div', {
+              style: { fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' },
+              text: '홈 화면에서 바로 실행하고 알림을 받아보세요',
+            })
           ),
           el(
             'button',
             {
               type: 'button',
-              className: 'btn btn-primary',
-              style: { minHeight: '32px', padding: '0 12px', fontSize: '12.5px', flexShrink: '0' },
+              className: 'btn btn-secondary',
+              style: { minHeight: '34px', padding: '0 12px', fontSize: '12.5px', flexShrink: '0' },
               onClick: async () => {
                 const ok = await promptPwaInstall();
                 if (!ok) showToast('설치가 취소되었습니다.');
               },
             },
             icon('download', 'icon icon-sm'),
-            '앱 설치'
+            '설치'
           )
         )
       );
@@ -58,7 +93,8 @@ export function renderAuthScreen({ onLoginSuccess }) {
           'div',
           { className: 'pwa-install-banner' },
           el('span', {
-            text: 'iPhone/iPad: Safari 공유 버튼 → "홈 화면에 추가"로 앱을 설치할 수 있어요.',
+            style: { fontSize: '12px', color: 'var(--text-secondary)' },
+            text: 'iPhone/iPad: Safari 공유 버튼 → "홈 화면에 추가"로 앱처럼 사용할 수 있어요.',
           })
         )
       );
@@ -73,197 +109,128 @@ export function renderAuthScreen({ onLoginSuccess }) {
     renderInstallSlot();
   });
 
-  const render = () => {
-    root.innerHTML = '';
-    const isSignup = mode === 'signup';
+  const errorEl = el('div', { className: 'auth-error', role: 'alert' });
+  const googleBtnLabel = el('span', { text: 'Google 계정으로 계속하기' });
+  const googleBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn-google-auth',
+      onClick: async () => {
+        if (busy) return;
+        busy = true;
+        errorEl.textContent = '';
+        googleBtn.disabled = true;
+        googleBtn.classList.add('is-loading');
+        googleBtnLabel.textContent = '계정 확인 중…';
 
-    const idInput = el('input', {
-      className: 'input-pill',
-      type: 'text',
-      placeholder: '아이디 (영문 소문자·숫자·_ 4~20자)',
-      autocomplete: 'username',
-    });
-    const pwInput = el('input', {
-      className: 'input-pill',
-      type: 'password',
-      placeholder: '비밀번호 (8자 이상, 영문+숫자)',
-      autocomplete: isSignup ? 'new-password' : 'current-password',
-    });
-    const nameInput = el('input', {
-      className: 'input-pill',
-      type: 'text',
-      placeholder: '표시 이름 (예: 제이슨)',
-    });
-    const inviteInput = el('input', {
-      className: 'input-pill',
-      type: 'text',
-      placeholder: '초대 코드 (설정된 경우 입력)',
-    });
-
-    const rememberChk = el('input', {
-      type: 'checkbox',
-      checked: rememberMe,
-      onChange: (e) => {
-        rememberMe = Boolean(e.target.checked);
-      },
-    });
-    const rememberRow = el(
-      'label',
-      { className: 'auth-remember' },
-      rememberChk,
-      el('span', { text: '자동 로그인 유지' })
-    );
-
-    const errorEl = el('div', { className: 'auth-error' });
-    const submitBtn = el('button', {
-      type: 'submit',
-      className: 'btn btn-primary btn-block',
-      text: isSignup ? '가입하고 시작하기' : '로그인',
-    });
-
-    const submit = async (e) => {
-      e.preventDefault();
-      if (busy) return;
-      const loginId = idInput.value.trim().toLowerCase();
-      const password = pwInput.value;
-      const displayName = nameInput.value.trim();
-      const inviteCode = inviteInput.value.trim();
-
-      if (!/^[a-z0-9_]{4,20}$/.test(loginId)) {
-        errorEl.textContent = '아이디는 영문 소문자·숫자·_ 4~20자로 입력해 주세요.';
-        return;
-      }
-      if (!isSignup && loginId === 'lee0503') {
-        errorEl.textContent = '관리자 아이디가 lsj0503으로 변경되었습니다. lsj0503으로 로그인해 주세요.';
-        return;
-      }
-      if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
-        errorEl.textContent = '비밀번호는 영문과 숫자를 포함해 8자 이상이어야 합니다.';
-        return;
-      }
-      if (isSignup && !displayName) {
-        errorEl.textContent = '표시 이름을 입력해 주세요.';
-        return;
-      }
-
-      busy = true;
-      errorEl.textContent = '';
-      submitBtn.disabled = true;
-      submitBtn.textContent = isSignup ? '가입 처리 중…' : '로그인 중…';
-
-      if (isSignup) {
-        const cfg = await getAdminConfigRealtime().catch(() => ({ inviteCode: '' }));
-        if (cfg?.inviteCode && inviteCode !== cfg.inviteCode) {
-          busy = false;
-          submitBtn.disabled = false;
-          submitBtn.textContent = '가입하고 시작하기';
-          errorEl.textContent = '초대 코드가 올바르지 않습니다.';
-          return;
-        }
-      }
-
-      const deviceInfo = navigator.userAgent.slice(0, 100);
-      let res = await callApi(
-        isSignup ? 'signup' : 'login',
-        isSignup
-          ? { loginId, password, displayName, inviteCode, deviceInfo }
-          : { loginId, password, deviceInfo },
-        { retries: 1 }
-      );
-
-      // Apps Script 시트 마이그레이션(migrateAdminAccount) 실행 전에도 lsj0503으로 즉시 로그인 호환
-      if (!isSignup && !res.ok && loginId === 'lsj0503') {
-        const errCode = res.error?.code || '';
-        const errMsg = res.error?.message || '';
-        if (errCode !== 'NETWORK_ERROR' && (errCode === 'INVALID_CREDENTIALS' || errCode === 'USER_NOT_FOUND' || errMsg.includes('아이디') || errMsg.includes('비밀번호'))) {
-          const fallbackRes = await callApi(
-            'login',
-            { loginId: 'lee0503', password, deviceInfo },
-            { retries: 1 }
-          );
-          if (fallbackRes.ok) {
-            res = fallbackRes;
+        try {
+          await signInWithGoogle();
+          const res = await callApi('me', {}, { retries: 1 });
+          if (!res.ok || !res.data?.user) {
+            if (res.error?.code === 'ACCOUNT_DELETED') {
+              await logOutFirebase().catch(() => {});
+            }
+            throw new Error(res.error?.message || '계정 정보를 불러오지 못했습니다.');
           }
-        }
-      }
-
-      if (res.ok && res.data?.user?.userId) {
-        const adminState = await getUserAdminOverride(res.data.user.userId).catch(() => null);
-        if (adminState?.deleted) {
+          unsubInstall();
+          showToast(`${res.data.user.displayName}님, 환영해요!`);
+          onLoginSuccess(res.data.user);
+        } catch (err) {
+          const code = err?.code || '';
+          if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+            errorEl.textContent = '로그인 창이 닫혔습니다. 다시 시도해 주세요.';
+          } else if (code === 'auth/popup-blocked') {
+            errorEl.textContent = '브라우저에서 팝업이 차단되었습니다. 팝업 허용 후 다시 눌러 주세요.';
+          } else {
+            errorEl.textContent = err?.message || '로그인 중 문제가 발생했습니다.';
+          }
+        } finally {
           busy = false;
-          submitBtn.disabled = false;
-          submitBtn.textContent = isSignup ? '가입하고 시작하기' : '로그인';
-          errorEl.textContent = '관리자에 의해 정지된 계정입니다.';
-          return;
+          googleBtn.disabled = false;
+          googleBtn.classList.remove('is-loading');
+          googleBtnLabel.textContent = 'Google 계정으로 계속하기';
         }
-        if (adminState?.editedByAdmin) {
-          if (adminState.displayName) res.data.user.displayName = adminState.displayName;
-          if (adminState.loginId) res.data.user.loginId = adminState.loginId;
-          if (adminState.role) res.data.user.role = adminState.role;
-        }
-      }
+      },
+    },
+    createGoogleMark(),
+    googleBtnLabel
+  );
 
-      busy = false;
-      submitBtn.disabled = false;
-      submitBtn.textContent = isSignup ? '가입하고 시작하기' : '로그인';
+  renderInstallSlot();
 
-      if (!res.ok) {
-        errorEl.textContent = res.error?.message || '인증에 실패했습니다.';
-        return;
-      }
+  // 고해상도 에디토리얼 히어로 비주얼 패널 (데스크톱 좌측 / 모바일 배경)
+  const heroImg = el('img', {
+    src: VISUAL_ASSETS.authHero,
+    alt: 'Echo 미니멀 건축 유리 갤러리 배경',
+    className: 'auth-hero-img',
+    decoding: 'async',
+  });
+  heroImg.referrerPolicy = 'no-referrer';
+  heroImg.addEventListener('load', () => heroImg.classList.add('loaded'));
+  if (heroImg.complete && heroImg.naturalWidth > 0) heroImg.classList.add('loaded');
 
-      await setToken(res.data.token, { remember: rememberMe });
-      unsubInstall();
-      showToast(isSignup ? '환영합니다! 계정이 생성되었습니다.' : '로그인되었습니다.');
-      onLoginSuccess(res.data.user);
-    };
+  const emblemImg = el('img', {
+    src: VISUAL_ASSETS.brandEmblem,
+    alt: 'Echo 브랜드 엠블럼',
+    className: 'auth-logo',
+    decoding: 'async',
+  });
+  emblemImg.referrerPolicy = 'no-referrer';
 
-    renderInstallSlot();
-
-    const form = el(
-      'form',
-      { className: 'auth-card', onSubmit: submit },
-      el('img', { className: 'auth-logo', src: 'assets/app-icon/icon-192.png', alt: 'Echo 로고' }),
+  const layout = el(
+    'div',
+    { className: 'auth-split-shell' },
+    el(
+      'div',
+      { className: 'auth-visual-pane' },
+      heroImg,
+      el('div', { className: 'auth-visual-scrim' }),
       el(
         'div',
-        { className: 'auth-heading' },
-        el('h1', { text: isSignup ? 'Echo 계정 만들기' : 'Echo에 오신 것을 환영해요' }),
+        { className: 'auth-visual-copy' },
+        el('div', { className: 'auth-visual-kicker', text: 'Echo Messenger' }),
+        el('h2', { text: '생각이 닿는 속도 그대로, 고요하고 또렷한 대화.' }),
         el('p', {
-          text: isSignup
-            ? '아이디와 비밀번호만으로 바로 대화를 시작하세요.'
-            : '내 계정으로 로그인해 실시간 대화를 이어가세요.',
-        })
-      ),
+          text: '1:1 다이렉트 메시지부터 팀 그룹 채널까지. 불필요한 기다림 없이 모든 기기에서 즉각 이어집니다.',
+        }),
+        el(
+          'div',
+          { className: 'auth-visual-meta' },
+          el('span', { text: '실시간 동기화' }),
+          el('span', { 'aria-hidden': 'true', text: '·' }),
+          el('span', { text: '디스코드 & 애플 테마' }),
+          el('span', { 'aria-hidden': 'true', text: '·' }),
+          el('span', { text: '모바일 앱 지원' })
+        )
+      )
+    ),
+    el(
+      'div',
+      { className: 'auth-form-pane' },
       el(
         'div',
-        { className: 'field-group' },
-        idInput,
-        pwInput,
-        isSignup ? nameInput : null,
-        isSignup ? inviteInput : null
-      ),
-      !isSignup ? rememberRow : null,
-      errorEl,
-      submitBtn,
-      installSlot,
-      el(
-        'div',
-        { style: { display: 'flex', justifyContent: 'center', marginTop: '4px' } },
-        el('button', {
-          type: 'button',
-          style: { color: '#00A8FC', fontSize: '13.5px', fontWeight: '600', minHeight: '36px' },
-          text: isSignup ? '이미 계정이 있나요? 로그인' : '계정이 없으신가요? 회원가입',
-          onClick: () => {
-            mode = isSignup ? 'login' : 'signup';
-            render();
-          },
+        { className: 'auth-card' },
+        el('div', { className: 'auth-logo-wrap' }, emblemImg),
+        el(
+          'div',
+          { className: 'auth-heading' },
+          el('h1', { text: 'Echo 시작하기' }),
+          el('p', {
+            text: 'Google 계정으로 한 번만 로그인하면 모든 대화와 친구 목록이 바로 열립니다.',
+          })
+        ),
+        googleBtn,
+        errorEl,
+        installSlot,
+        el('div', {
+          className: 'auth-footnote',
+          text: '로그인 시 모든 기기에서 대화가 안전하게 동기화됩니다.',
         })
       )
-    );
+    )
+  );
 
-    root.appendChild(form);
-  };
-
-  render();
+  root.appendChild(layout);
   return root;
 }

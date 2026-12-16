@@ -88,9 +88,10 @@ function setStatus(next, errMsg = '') {
   if (rtStatus === next && rtLastError === errMsg) return;
   rtStatus = next;
   rtLastError = errMsg;
+  const connected = rtStatus === 'connected';
   for (const fn of statusListeners) {
     try {
-      fn({ status: rtStatus, error: rtLastError, latencyMs: rtLatencyMs });
+      fn({ status: rtStatus, connected, error: rtLastError, latencyMs: rtLatencyMs });
     } catch {}
   }
 }

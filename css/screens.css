@@ -1,5 +1,5 @@
 /* ==========================================================================
-   디스코드 3단 레이아웃 + 모바일 반응형 드로어/탭바 + 메시지 스트림
+   디스코드 3단 레이아웃 + 에디토리얼 로그인 분할 화면 + 유체 메시지 스트림
    ========================================================================== */
 
 .discord-shell {
@@ -21,14 +21,14 @@
   padding: calc(12px + var(--safe-top)) 0 12px;
   gap: 8px;
   overflow-y: auto;
+  border-right: 1px solid var(--separator);
 }
 
 .rail-sep {
-  width: 32px;
-  height: 2px;
-  border-radius: 2px;
+  width: 30px;
+  height: 1px;
   background: var(--separator-strong);
-  margin: 2px 0;
+  margin: 4px 0;
 }
 
 .rail-item-wrap {
@@ -38,22 +38,21 @@
   justify-content: center;
 }
 
-/* 왼쪽 흰색 활성 인디케이터 필 */
 .rail-pill {
   position: absolute;
   left: 0;
   top: 50%;
-  transform: translateY(-50%);
+  transform: translateY(-50%) scaleY(0);
   width: 4px;
-  height: 0;
+  height: 36px;
   border-radius: 0 4px 4px 0;
   background: var(--text-strong);
-  transition: height 180ms var(--ease-spring);
+  transition: transform 240ms var(--ease-fluid);
 }
 
-.rail-item-wrap.active .rail-pill { height: 40px; }
-.rail-item-wrap.has-unread:not(.active) .rail-pill { height: 8px; }
-.rail-item-wrap:hover:not(.active) .rail-pill { height: 20px; }
+.rail-item-wrap.active .rail-pill { transform: translateY(-50%) scaleY(1); }
+.rail-item-wrap.has-unread:not(.active) .rail-pill { transform: translateY(-50%) scaleY(0.24); }
+.rail-item-wrap:hover:not(.active) .rail-pill { transform: translateY(-50%) scaleY(0.55); }
 
 .rail-btn {
   position: relative;
@@ -65,9 +64,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  font-family: var(--font-display);
   font-weight: 700;
   font-size: 16px;
-  transition: border-radius 220ms var(--ease-spring), background-color 180ms ease, transform 180ms var(--ease-bounce);
+  transition:
+    border-radius 240ms var(--ease-fluid),
+    background-color 180ms ease,
+    transform 200ms var(--ease-bounce),
+    box-shadow 220ms var(--ease-fluid);
 }
 
 .rail-btn img {
@@ -78,13 +82,14 @@
   display: block;
 }
 
-.rail-btn:active { transform: scale(0.92); }
+.rail-btn:active { transform: scale(0.91); }
 
 .rail-btn:hover,
 .rail-item-wrap.active .rail-btn {
-  border-radius: 16px;
+  border-radius: 15px;
   background: var(--accent);
   color: #FFFFFF;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
 }
 
 .rail-btn.add-btn {
@@ -98,8 +103,8 @@
 
 .rail-badge {
   position: absolute;
-  right: -2px;
-  bottom: -2px;
+  right: -3px;
+  bottom: -3px;
   border: 3px solid var(--bg-rail);
 }
 
@@ -128,16 +133,23 @@
 
 .sidebar-search-btn {
   width: 100%;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: var(--radius-xs);
+  height: 34px;
+  padding: 0 11px;
+  border-radius: var(--radius-sm);
   background: var(--bg-tertiary);
+  border: 1px solid var(--separator);
   color: var(--text-secondary);
   font-size: 13px;
   text-align: left;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
+}
+
+.sidebar-search-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--separator-strong);
 }
 
 .sidebar-list {
@@ -152,26 +164,27 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 8px 4px;
-  font-size: 11.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  padding: 14px 8px 6px;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--text-secondary);
 }
 
 .channel-row {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   width: 100%;
-  padding: 7px 8px;
-  border-radius: var(--radius-xs);
+  padding: 8px 9px;
+  border-radius: var(--radius-sm);
   color: var(--text-secondary);
   font-size: 14.5px;
   font-weight: 500;
   text-align: left;
-  transition: background-color 140ms ease, color 140ms ease, transform 140ms var(--ease-spring);
+  transition:
+    background-color 160ms var(--ease-fluid),
+    color 160ms ease,
+    transform 170ms var(--ease-fluid);
 }
 
 .channel-row:hover {
@@ -180,7 +193,7 @@
 }
 
 .channel-row:active {
-  transform: scale(0.98);
+  transform: scale(0.982);
 }
 
 .channel-row.active {
@@ -212,7 +225,7 @@
 }
 
 .channel-row-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -221,13 +234,13 @@
 
 /* 사이드바 하단 내 상태 바 */
 .user-panel {
-  height: 54px;
-  padding: 0 8px;
+  height: 58px;
+  padding: 0 10px;
   background: var(--bg-elevated);
   border-top: 1px solid var(--separator);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   flex-shrink: 0;
 }
 
@@ -254,7 +267,7 @@
   text-overflow: ellipsis;
 }
 
-/* ---------- 3열: 메인 영역 (채팅 / 친구 / 설정) ---------- */
+/* ---------- 3열: 메인 영역 (채팅 / 친구) ---------- */
 .main-stage {
   flex: 1;
   min-width: 0;
@@ -262,34 +275,38 @@
   flex-direction: column;
   background: var(--bg-primary);
   position: relative;
-  animation: stageFadeIn 240ms var(--ease-spring) both;
+  animation: stageFadeIn 260ms var(--ease-fluid) both;
 }
 
 @keyframes stageFadeIn {
-  from { opacity: 0.72; transform: translate3d(8px, 0, 0); }
+  from { opacity: 0.7; transform: translate3d(10px, 0, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 .chat-topbar {
   height: calc(var(--header-height) + var(--safe-top));
-  padding: var(--safe-top) 12px 0;
+  padding: var(--safe-top) 14px 0;
   display: flex;
   align-items: center;
   gap: 8px;
   border-bottom: 1px solid var(--separator);
   background: var(--bg-chrome);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   flex-shrink: 0;
+  z-index: 4;
 }
 
 .chat-topbar-title {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
   flex: 1;
 }
 
 .chat-topbar-name {
+  font-family: var(--font-display);
   font-size: 15.5px;
   font-weight: 700;
   color: var(--text-strong);
@@ -326,32 +343,35 @@
 .dc-messages {
   flex: 1;
   min-height: 0;
-  padding: 14px 0 14px;
+  padding: 14px 0 16px;
   display: block;
 }
 
 .dc-welcome {
-  padding: 20px 18px 16px;
-  margin-bottom: 8px;
+  padding: 24px 20px 18px;
+  margin-bottom: 10px;
   border-bottom: 1px solid var(--separator);
+  animation: editorialFadeIn 320ms var(--ease-fluid) both;
 }
 
 .dc-welcome-badge {
   width: 58px;
   height: 58px;
-  border-radius: 50%;
+  border-radius: 16px;
   background: var(--bg-input);
+  border: 1px solid var(--separator);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 32px;
+  font-family: var(--font-display);
+  font-size: 30px;
   font-weight: 700;
   color: var(--text-strong);
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .dc-welcome h2 {
-  margin: 0 0 4px;
+  margin: 0 0 5px;
   font-size: 24px;
   color: var(--text-strong);
 }
@@ -365,11 +385,12 @@
 .dc-date-divider {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin: 14px 16px 8px;
-  color: var(--text-secondary);
+  gap: 12px;
+  margin: 16px 18px 8px;
+  color: var(--text-muted);
   font-size: 11.5px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .dc-date-divider::before,
@@ -386,21 +407,21 @@
   padding: 3px 16px 3px 72px;
   min-height: 24px;
   contain: layout style;
-  transition: background-color 140ms ease, opacity 160ms ease;
+  transition: background-color 140ms ease, opacity 180ms ease;
 }
 
 .dc-msg.msg-enter {
-  animation: msgFadeSlideIn 240ms var(--ease-spring) both;
+  animation: msgFadeSlideIn 280ms var(--ease-fluid) both;
 }
 
 .dc-msg.is-pending .dc-msg-content {
-  opacity: 0.72;
+  opacity: 0.68;
 }
 
 @keyframes msgFadeSlideIn {
   from {
     opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.99);
+    transform: translate3d(0, 12px, 0) scale(0.988);
   }
   to {
     opacity: 1;
@@ -432,8 +453,10 @@
   width: 54px;
   text-align: right;
   font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   opacity: 0;
+  transition: opacity 140ms ease;
 }
 
 .dc-msg:hover .dc-msg-hover-time { opacity: 1; }
@@ -460,7 +483,7 @@
   border-top: 2px solid var(--text-muted);
   border-left: 2px solid var(--text-muted);
   border-top-left-radius: 6px;
-  opacity: 0.6;
+  opacity: 0.55;
 }
 
 .dc-reply-ref strong {
@@ -492,21 +515,20 @@
 
 .dc-msg-time {
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
 .dc-msg-unread {
   font-size: 11px;
   font-weight: 700;
-  color: #5865F2;
-  background: var(--accent-soft);
-  padding: 1px 6px;
-  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
 }
 
 .dc-msg-content {
   font-size: calc(15px * var(--font-scale));
-  line-height: 1.42;
+  line-height: 1.46;
   color: var(--text-primary);
   word-break: break-word;
   white-space: pre-wrap;
@@ -542,20 +564,26 @@
   background: var(--bg-secondary);
   border: 1px solid var(--separator);
   cursor: pointer;
+  transition: border-color 160ms ease, transform 180ms var(--ease-fluid);
 }
 
-.dc-file-embed:hover { border-color: var(--accent); }
+.dc-file-embed:hover { border-color: var(--accent); transform: translateY(-1px); }
 .dc-file-embed img { width: 36px; height: 36px; flex-shrink: 0; }
-.dc-file-name { font-size: 14px; font-weight: 600; color: #00A8FC; word-break: break-all; }
-.dc-file-size { font-size: 12px; color: var(--text-secondary); }
+.dc-file-name { font-size: 14px; font-weight: 600; color: #38BDF8; word-break: break-all; }
+.dc-file-size { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 
 .dc-img-embed {
   margin-top: 6px;
-  max-width: 300px;
-  max-height: 260px;
+  max-width: 320px;
+  max-height: 280px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   border: 1px solid var(--separator);
+  transition: transform 220ms var(--ease-fluid);
+}
+
+.dc-img-embed:hover {
+  transform: scale(1.015);
 }
 
 /* 디스코드 반응 칩 */
@@ -570,21 +598,22 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 8px;
+  padding: 3px 9px;
   border-radius: var(--radius-sm);
   background: var(--bg-secondary);
   border: 1px solid var(--separator);
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-primary);
-  transition: transform 180ms var(--ease-bounce), border-color 150ms ease, background-color 150ms ease;
+  transition: transform 200ms var(--ease-bounce), border-color 150ms ease, background-color 150ms ease;
 }
 
-.dc-reaction-chip:active { transform: scale(0.92); }
+.dc-reaction-chip:active { transform: scale(0.91); }
 .dc-reaction-chip:hover { border-color: var(--text-muted); transform: translateY(-1px); }
 .dc-reaction-chip.mine {
   background: var(--accent-soft);
   border-color: var(--accent);
-  color: #FFFFFF;
+  color: var(--text-strong);
 }
 
 /* 호버 시 우측 상단 플로팅 액션 툴바 */
@@ -595,38 +624,40 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 2px 4px;
+  padding: 3px 5px;
   border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   border: 1px solid var(--separator-strong);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-md);
   z-index: 5;
   opacity: 0;
-  transform: translateY(4px) scale(0.96);
+  transform: translate3d(0, 5px, 0) scale(0.95);
   pointer-events: none;
-  transition: opacity 150ms ease, transform 200ms var(--ease-spring);
+  transition: opacity 160ms ease, transform 220ms var(--ease-fluid);
 }
 
 .dc-msg:hover .dc-hover-actions {
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: translate3d(0, 0, 0) scale(1);
   pointer-events: auto;
 }
 
 .dc-hover-actions button {
   width: 28px;
   height: 28px;
-  border-radius: 4px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--text-secondary);
   font-size: 14px;
+  transition: background-color 140ms ease, color 140ms ease, transform 150ms var(--ease-fluid);
 }
 
 .dc-hover-actions button:hover {
   background: var(--bg-hover);
   color: var(--text-strong);
+  transform: scale(1.06);
 }
 
 @keyframes highlightFlash {
@@ -636,9 +667,9 @@
 
 .msg-highlight { animation: highlightFlash 1s ease; }
 
-/* 하단 입력창 (디스코드 박스) */
+/* 하단 입력창 */
 .dc-composer-wrap {
-  padding: 0 16px calc(10px + var(--safe-bottom));
+  padding: 0 16px calc(12px + var(--safe-bottom));
   flex-shrink: 0;
 }
 
@@ -646,18 +677,18 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 7px 12px;
+  padding: 8px 13px;
   border-radius: var(--radius-sm) var(--radius-sm) 0 0;
   background: var(--bg-secondary);
   border: 1px solid var(--separator);
   border-bottom: none;
   font-size: 12.5px;
   color: var(--text-secondary);
-  animation: replyBannerIn 180ms var(--ease-spring) both;
+  animation: replyBannerIn 220ms var(--ease-fluid) both;
 }
 
 @keyframes replyBannerIn {
-  from { opacity: 0; transform: translate3d(0, 6px, 0); }
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
@@ -666,8 +697,15 @@
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--bg-input);
+  border: 1px solid var(--separator);
+  transition: border-color 180ms ease, box-shadow 220ms var(--ease-fluid);
+}
+
+.dc-composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .dc-composer.has-reply {
@@ -680,7 +718,7 @@
   max-height: 120px;
   padding: 5px 2px;
   font-size: calc(15px * var(--font-scale));
-  line-height: 1.38;
+  line-height: 1.4;
   color: var(--text-strong);
   resize: none;
   user-select: text;
@@ -690,17 +728,17 @@
 .dc-composer textarea::placeholder { color: var(--text-muted); }
 
 .dc-send-btn {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border-radius: var(--radius-sm);
   background: var(--accent);
   color: #FFFFFF;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  opacity: 0.4;
+  opacity: 0.38;
   transform: scale(0.92);
-  transition: opacity 160ms ease, background-color 140ms ease, transform 200ms var(--ease-bounce);
+  transition: opacity 180ms ease, background-color 140ms ease, transform 220ms var(--ease-bounce);
 }
 
 .dc-send-btn.ready {
@@ -708,7 +746,7 @@
   transform: scale(1);
 }
 .dc-send-btn.ready:hover { background: var(--accent-hover); }
-.dc-send-btn.ready:active { transform: scale(0.88); }
+.dc-send-btn.ready:active { transform: scale(0.87); }
 
 .dc-typing-bar {
   height: 22px;
@@ -748,19 +786,17 @@
   border-left: 1px solid var(--separator);
   padding: 14px 10px;
   overflow-y: auto;
-  animation: slideInRight 240ms var(--ease-spring) both;
+  animation: slideInRight 260ms var(--ease-fluid) both;
 }
 
 @keyframes slideInRight {
-  from { opacity: 0; transform: translateX(18px); }
-  to { opacity: 1; transform: translateX(0); }
+  from { opacity: 0; transform: translate3d(18px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 .members-group-title {
-  font-size: 11.5px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--text-secondary);
   padding: 10px 8px 6px;
 }
@@ -771,42 +807,147 @@
   gap: 10px;
   width: 100%;
   padding: 6px 8px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   text-align: left;
+  transition: background-color 140ms ease;
 }
 
 .member-row:hover { background: var(--bg-hover); }
 .member-row.offline { opacity: 0.45; }
 
-/* ---------- 로그인 / 온보딩 ---------- */
+/* ---------- 에디토리얼 2단 로그인 화면 ---------- */
 .auth-screen {
   position: absolute;
   inset: 0;
   display: flex;
+  background: var(--bg-rail);
+  overflow: auto;
+}
+
+.auth-split-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 100%;
+}
+
+.auth-visual-pane {
+  position: relative;
+  min-height: 230px;
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+  background: #101218;
+}
+
+.auth-hero-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transform: scale(1.06);
+  transition: opacity 720ms var(--ease-fluid), transform 1400ms var(--ease-fluid);
+}
+
+.auth-hero-img.loaded {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.auth-visual-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to top,
+    rgba(10, 12, 18, 0.92) 0%,
+    rgba(10, 12, 18, 0.52) 48%,
+    rgba(10, 12, 18, 0.22) 100%
+  );
+}
+
+.auth-visual-copy {
+  position: relative;
+  z-index: 2;
+  padding: 28px 24px;
+  max-width: 560px;
+  color: #F7F8FA;
+  animation: authVisualIn 560ms var(--ease-fluid) both;
+}
+
+@keyframes authVisualIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.auth-visual-kicker {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: rgba(247, 248, 250, 0.72);
+  margin-bottom: 10px;
+}
+
+.auth-visual-copy h2 {
+  margin: 0 0 10px;
+  font-size: clamp(24px, 3vw, 38px);
+  font-weight: 700;
+  line-height: 1.22;
+  color: #FFFFFF;
+}
+
+.auth-visual-copy p {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: rgba(247, 248, 250, 0.8);
+}
+
+.auth-visual-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+  font-size: 12.5px;
+  color: rgba(247, 248, 250, 0.68);
+}
+
+.auth-form-pane {
+  flex: 1;
+  display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
-  background: radial-gradient(circle at top left, rgba(88, 101, 242, 0.35), transparent 55%), var(--bg-rail);
+  padding: 28px 20px calc(28px + var(--safe-bottom));
+  background: var(--bg-primary);
 }
 
 .auth-card {
   width: 100%;
   max-width: 400px;
-  padding: 28px 24px;
-  border-radius: var(--radius-md);
-  background: var(--bg-primary);
-  border: 1px solid var(--separator);
+  padding: 32px 28px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  border: 1px solid var(--separator-strong);
   box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  animation: authCardIn 320ms var(--ease-spring) both;
+  gap: 18px;
+  animation: authCardIn 440ms var(--ease-fluid) both;
 }
 
 @keyframes authCardIn {
   from {
     opacity: 0;
-    transform: translate3d(0, 16px, 0) scale(0.97);
+    transform: translate3d(0, 20px, 0) scale(0.975);
   }
   to {
     opacity: 1;
@@ -814,54 +955,124 @@
   }
 }
 
-.auth-logo {
-  width: 64px;
-  height: 64px;
-  border-radius: 16px;
+.auth-logo-wrap {
+  width: 68px;
+  height: 68px;
   margin: 0 auto;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: var(--shadow-md);
+  border: 1px solid var(--separator-strong);
+}
+
+.auth-logo {
+  width: 100%;
+  height: 100%;
   object-fit: cover;
   display: block;
 }
 
 .auth-heading { text-align: center; }
-.auth-heading h1 { margin: 0; font-size: 22px; color: var(--text-strong); }
-.auth-heading p { margin: 6px 0 0; font-size: 13.5px; color: var(--text-secondary); }
-.auth-error { color: var(--danger); font-size: 12.5px; text-align: center; min-height: 16px; }
-.field-group { display: flex; flex-direction: column; gap: 10px; }
-
-.auth-remember {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
+.auth-heading h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+.auth-heading p {
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 1.55;
   color: var(--text-secondary);
-  cursor: pointer;
-  user-select: none;
+  text-wrap: balance;
 }
 
-.auth-remember input {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--accent);
+.btn-google-auth {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 20px;
+  border-radius: var(--radius-md);
+  background: #FFFFFF;
+  color: #111827;
+  font-size: 15px;
+  font-weight: 600;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  transition:
+    transform 200ms var(--ease-fluid),
+    box-shadow 220ms var(--ease-fluid),
+    background-color 160ms ease;
+}
+
+.btn-google-auth:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.24);
+  background: #F9FAFB;
+}
+
+.btn-google-auth:active {
+  transform: scale(0.975);
+}
+
+.btn-google-auth:disabled {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.auth-error {
+  color: var(--danger);
+  font-size: 13px;
+  text-align: center;
+  min-height: 18px;
+}
+
+.auth-footnote {
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.field-group { display: flex; flex-direction: column; gap: 10px; }
+
+@media (min-width: 960px) {
+  .auth-split-shell {
+    flex-direction: row;
+    align-items: stretch;
+  }
+  .auth-visual-pane {
+    flex: 1.25;
+    min-height: 100%;
+  }
+  .auth-visual-copy {
+    padding: 56px 52px;
+  }
+  .auth-form-pane {
+    flex: 0.9;
+    padding: 48px 40px;
+  }
 }
 
 .pwa-install-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 12px;
+  padding: 11px 13px;
   border-radius: var(--radius-sm);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--separator-strong);
   font-size: 12.5px;
   color: var(--text-strong);
 }
 
 .sidebar-install-btn {
   margin: 6px 8px 4px;
-  padding: 8px 10px;
-  border-radius: var(--radius-xs);
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
   background: var(--accent-soft);
   border: 1px solid var(--accent);
   color: var(--text-strong);
@@ -871,6 +1082,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
+  transition: background-color 160ms ease, color 160ms ease, transform 180ms var(--ease-fluid);
 }
 
 .sidebar-install-btn:hover {
@@ -878,7 +1090,7 @@
   color: #FFFFFF;
 }
 
-/* ---------- 모바일 반응형 (< 768px): 디스코드 모바일 스타일 ---------- */
+/* ---------- 모바일 반응형 (< 768px) ---------- */
 .mobile-only { display: none; }
 .mobile-tabbar { display: none; }
 
@@ -894,7 +1106,6 @@
     box-shadow: var(--shadow-lg);
   }
 
-  /* 모바일에서는 'nav'(서버+채널 목록) 또는 'chat'(채팅방) 뷰 전환 */
   .discord-shell.mobile-nav-open .main-stage { display: none; }
   .discord-shell.mobile-nav-open .server-rail,
   .discord-shell.mobile-nav-open .channel-sidebar {
@@ -922,6 +1133,8 @@
     height: calc(var(--tabbar-height) + var(--safe-bottom));
     padding-bottom: var(--safe-bottom);
     background: var(--bg-tabbar);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
     border-top: 1px solid var(--separator);
   }
 
@@ -934,14 +1147,15 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
+    gap: 3px;
+    min-height: 44px;
     font-size: 10.5px;
     font-weight: 600;
     color: var(--text-secondary);
-    transition: color 160ms ease, transform 140ms var(--ease-spring);
+    transition: color 160ms ease, transform 160ms var(--ease-fluid);
   }
 
-  .mobile-tab-btn:active { transform: scale(0.92); }
+  .mobile-tab-btn:active { transform: scale(0.91); }
   .mobile-tab-btn.active { color: var(--text-strong); }
 
   .dc-msg { padding-left: 62px; padding-right: 12px; }
