@@ -45,6 +45,7 @@ import {
   ensurePushSynced,
   verifyPushSubscriptionHealth,
   requestNotificationPermission,
+  showInstantOsNotification,
   updateAppBadge,
   setNotificationRoomHandler,
   setPushReceivedHandler,
@@ -54,6 +55,10 @@ import {
   initPwaInstallPrompt,
   canInstallPwa,
   promptPwaInstall,
+  openAppInstallSheet,
+  isAndroidDevice,
+  isIosOrIpad,
+  isStandalonePwa,
   onPwaInstallStateChange,
 } from './push.js';
 import {
@@ -249,20 +254,30 @@ function startSseStream() {
           const added = injectInstantMessage(rid, msg, { fromPush: false });
           const isOther = String(msg.senderId) !== String(state.me.userId);
           if (added && isOther) {
-            if (String(rid) === String(activeRoomId)) {
+            const targetRoom = state.rooms.find((r) => String(r.roomId) === rid);
+            const isHidden = document.visibilityState !== 'visible';
+            const title = targetRoom?.title || msg.senderName || 'Echo';
+            const previewBody = prefs?.hidePreview
+              ? '새 메시지가 도착했습니다'
+              : msg.text || msg.fileName || '새 메시지';
+
+            if (String(rid) === String(activeRoomId) && !isHidden) {
               if (!isQuietHoursNow(prefs) && prefs?.sound !== false) {
                 playChime(prefs?.soundStyle || 'chime');
               }
             } else {
-              const targetRoom = state.rooms.find((r) => String(r.roomId) === rid);
-              if (targetRoom && !targetRoom.muted && !isQuietHoursNow(prefs)) {
+              if (!targetRoom?.muted && !isQuietHoursNow(prefs)) {
                 if (prefs?.sound !== false) playChime(prefs?.soundStyle || 'chime');
                 if (prefs?.vibration !== false) vibrateDevice([90, 40, 90]);
-                showInAppBanner({
-                  title: targetRoom.title || msg.senderName || 'Echo',
-                  body: prefs?.hidePreview ? '새 메시지가 도착했습니다' : msg.text || msg.fileName || '새 메시지',
-                  onClick: () => selectRoom(rid, true),
-                });
+                if (isHidden) {
+                  showInstantOsNotification({ title, body: previewBody, roomId: rid });
+                } else {
+                  showInAppBanner({
+                    title,
+                    body: previewBody,
+                    onClick: () => selectRoom(rid, true),
+                  });
+                }
               }
               updateTotalBadge();
             }
@@ -311,7 +326,11 @@ function startSseStream() {
           if (!body) return;
           if (prefs?.sound !== false) playChime(prefs?.soundStyle || 'chime');
           if (prefs?.vibration !== false) vibrateDevice([120, 60, 120]);
-          showInAppBanner({ title, body });
+          if (document.visibilityState !== 'visible') {
+            showInstantOsNotification({ title, body, tag: `echo-bc-${Date.now()}` });
+          } else {
+            showInAppBanner({ title, body });
+          }
           break;
         }
         case 'account_updated': {
@@ -358,7 +377,11 @@ function attachFirestoreInbox() {
     if (!body) return;
     if (prefs?.sound !== false) playChime(prefs?.soundStyle || 'chime');
     if (prefs?.vibration !== false) vibrateDevice([120, 60, 120]);
-    showInAppBanner({ title, body });
+    if (document.visibilityState !== 'visible') {
+      showInstantOsNotification({ title, body, tag: `echo-bc-${Date.now()}` });
+    } else {
+      showInAppBanner({ title, body });
+    }
   });
 
   subscribeMyAdminAccountState(state.me.userId, async (u) => {
@@ -396,16 +419,23 @@ function attachFirestoreInbox() {
       return;
     }
     const added = evt.message ? injectInstantMessage(evt.roomId, evt.message, { fromPush: false }) : false;
-    if (String(evt.roomId) !== String(activeRoomId) && added) {
+    const isHidden = document.visibilityState !== 'visible';
+    if ((String(evt.roomId) !== String(activeRoomId) || isHidden) && added) {
       const targetRoom = state.rooms.find((r) => String(r.roomId) === String(evt.roomId));
       if (targetRoom && !targetRoom.muted && !isQuietHoursNow(prefs)) {
+        const title = targetRoom.title || evt.senderName || 'Echo';
+        const previewBody = prefs?.hidePreview ? '새 메시지가 도착했습니다' : evt.preview || '새 메시지';
         if (prefs?.sound !== false) playChime(prefs?.soundStyle || 'chime');
         if (prefs?.vibration !== false) vibrateDevice([90, 40, 90]);
-        showInAppBanner({
-          title: targetRoom.title || evt.senderName || 'Echo',
-          body: prefs?.hidePreview ? '새 메시지가 도착했습니다' : evt.preview || '새 메시지',
-          onClick: () => selectRoom(evt.roomId, true),
-        });
+        if (isHidden) {
+          showInstantOsNotification({ title, body: previewBody, roomId: evt.roomId });
+        } else {
+          showInAppBanner({
+            title,
+            body: previewBody,
+            onClick: () => selectRoom(evt.roomId, true),
+          });
+        }
       }
       updateTotalBadge();
     }
@@ -1297,7 +1327,7 @@ function renderChannelSidebar(dmRooms, groupRooms) {
     sidebar.appendChild(list);
   }
 
-  if (canInstallPwa()) {
+  if (!isStandalonePwa() && (canInstallPwa() || isAndroidDevice() || isIosOrIpad())) {
     sidebar.appendChild(
       el(
         'button',
@@ -1305,12 +1335,16 @@ function renderChannelSidebar(dmRooms, groupRooms) {
           type: 'button',
           className: 'sidebar-install-btn pressable',
           onClick: async () => {
-            const ok = await promptPwaInstall();
-            if (!ok) showToast('앱 설치가 취소되었습니다.');
+            if (canInstallPwa()) {
+              const ok = await promptPwaInstall();
+              if (!ok) openAppInstallSheet();
+            } else {
+              openAppInstallSheet();
+            }
           },
         },
         icon('download', 'icon icon-sm'),
-        'Echo 앱 설치'
+        isAndroidDevice() ? '안드로이드 앱 설치' : 'Echo 앱 설치'
       )
     );
   }

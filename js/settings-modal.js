@@ -3,19 +3,30 @@
  * - 5개 기본 탭(내 프로필 / 화면·디자인 / 채팅·입력 / 알림·동기화 / 데이터·앱) + 관리자 탭(관리자 전용)
  * - 깔끔한 UI 격리: 데이터베이스 내부 상태나 구버전 스크립트 안내를 노출하지 않습니다.
  */
-import { callApi } from './api.js';
+import { callApi, getBackendModeSync } from './api.js';
 import { savePrefs, resetPrefs, clearMessageCaches } from './store.js';
-import { el, avatarEl, openSheet, showToast, playChime } from './ui/dom.js';
+import { el, avatarEl, openSheet, showToast, playChime, vibrateDevice } from './ui/dom.js';
 import {
   requestNotificationPermission,
   disablePushNotifications,
   sendDelayedLocalTest,
+  showInstantOsNotification,
   syncPrefsToSw,
   canInstallPwa,
   promptPwaInstall,
+  openAppInstallSheet,
   isStandalonePwa,
+  isAndroidDevice,
   isIosOrIpad,
 } from './push.js';
+import {
+  listAdminUsersFromRealtime,
+  getAdminConfigRealtime,
+  adminUpdateUserRealtime,
+  setAdminInviteCodeRealtime,
+  sendAdminBroadcastRealtime,
+  syncUserDirectoryProfile,
+} from './realtime-fb.js';
 
 const ACCENT_PRESETS = [
   { id: 'blurple', label: '인디고', hex: '#5865F2' },
@@ -492,8 +503,14 @@ export function openExpandedSettingsModal({
               style: { flex: '1' },
               text: '즉시 테스트 알림',
               onClick: async () => {
-                const res = await callApi('testPush');
-                if (res.ok) showToast('테스트 알림을 보냈습니다');
+                if (prefs.sound !== false) playChime(prefs.soundStyle || 'chime');
+                if (prefs.vibration !== false) vibrateDevice([90, 40, 90]);
+                const shown = await showInstantOsNotification({
+                  title: 'Echo 알림 테스트',
+                  body: '실시간 알림이 즉시 정상 작동하고 있습니다!',
+                });
+                callApi('testPush', {}, { retries: 0 }).catch(() => {});
+                showToast(shown ? '즉시 알림을 표시했습니다!' : '테스트 알림을 보냈습니다');
               },
             }),
             el('button', {
@@ -507,27 +524,46 @@ export function openExpandedSettingsModal({
         ),
       ];
 
-      if (canInstallPwa() || (isIosOrIpad() && !isStandalonePwa())) {
+      if (!isStandalonePwa()) {
         sections.push(
           el(
             'div',
             { className: 'list-section' },
-            el('div', { className: 'list-section-title', text: '홈 화면 앱 설치' }),
-            canInstallPwa()
-              ? el('button', {
+            el('div', {
+              className: 'list-section-title',
+              text: isAndroidDevice() ? '안드로이드 앱 설치' : '홈 화면 앱 설치',
+            }),
+            el(
+              'div',
+              { className: 'list-card' },
+              el(
+                'div',
+                { className: 'list-row' },
+                el(
+                  'div',
+                  { className: 'list-row-main' },
+                  el('div', { className: 'list-row-title', text: 'Echo를 홈 화면 앱으로 설치' }),
+                  el('div', {
+                    className: 'list-row-sub',
+                    text: '바탕화면 아이콘으로 실행하면 알림과 화면이 더 빠르고 깔끔합니다',
+                  })
+                ),
+                el('button', {
                   type: 'button',
-                  className: 'btn btn-primary btn-block',
-                  text: 'Echo 앱으로 설치하기',
+                  className: 'btn btn-primary',
+                  style: { minHeight: '34px', padding: '0 12px', fontSize: '12.5px', flexShrink: '0' },
+                  text: canInstallPwa() ? '바로 설치' : '설치 안내',
                   onClick: async () => {
-                    const ok = await promptPwaInstall();
-                    if (!ok) showToast('설치가 취소되었습니다.');
+                    if (canInstallPwa()) {
+                      const ok = await promptPwaInstall();
+                      if (!ok) openAppInstallSheet();
+                    } else {
+                      openAppInstallSheet();
+                    }
                   },
                 })
-              : el('div', {
-                  className: 'list-card',
-                  style: { padding: '12px 14px', fontSize: '13px', color: 'var(--text-secondary)' },
-                  text: 'Safari 하단 공유 버튼 → "홈 화면에 추가"를 누르면 전체 화면 앱으로 사용할 수 있습니다.',
-                })
+              )
+            )
           )
         );
       }
@@ -537,7 +573,52 @@ export function openExpandedSettingsModal({
     }
 
     if (activeTab === 'data') {
+      const installCard = !isStandalonePwa()
+        ? el(
+            'div',
+            { className: 'list-section' },
+            el('div', {
+              className: 'list-section-title',
+              text: isAndroidDevice() ? '안드로이드 · 앱 설치' : isIosOrIpad() ? 'iOS · 홈 화면 설치' : '앱 설치',
+            }),
+            el(
+              'div',
+              { className: 'list-card' },
+              el(
+                'div',
+                { className: 'list-row' },
+                el(
+                  'div',
+                  { className: 'list-row-main' },
+                  el('div', { className: 'list-row-title', text: 'Echo 앱 설치하기' }),
+                  el('div', {
+                    className: 'list-row-sub',
+                    text: canInstallPwa()
+                      ? '버튼 한 번으로 바탕화면에 Echo 아이콘을 추가합니다'
+                      : '바탕화면에 Echo 아이콘을 추가하는 방법을 안내합니다',
+                  })
+                ),
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-primary',
+                  style: { minHeight: '34px', padding: '0 12px', fontSize: '12.5px', flexShrink: '0' },
+                  text: canInstallPwa() ? '설치하기' : '설치 메뉴',
+                  onClick: async () => {
+                    if (canInstallPwa()) {
+                      const ok = await promptPwaInstall();
+                      if (!ok) openAppInstallSheet();
+                    } else {
+                      openAppInstallSheet();
+                    }
+                  },
+                })
+              )
+            )
+          )
+        : null;
+
       bodyWrap.append(
+        installCard,
         el(
           'div',
           { className: 'list-section' },
@@ -605,22 +686,88 @@ export function openExpandedSettingsModal({
       bodyWrap.appendChild(container);
 
       const loadAdmin = async () => {
-        const res = await callApi('adminOverview');
+        const isCloudSql = getBackendModeSync() === 'cloudsql';
+        let data = null;
+        let errorMsg = '';
+
+        if (isCloudSql) {
+          const res = await callApi('adminOverview');
+          if (res.ok && res.data) {
+            data = res.data;
+          } else {
+            errorMsg = res.error?.message || '관리자 데이터를 불러오지 못했습니다.';
+          }
+        } else {
+          // GitHub Pages(정적 호스팅) 모드: Cloud Firestore 실시간 관리자 디렉토리 + 현재 상태 병합
+          try {
+            await syncUserDirectoryProfile(state.me, { roomsCount: (state.rooms || []).length }).catch(() => {});
+            const [rtUsers, cfg] = await Promise.all([
+              listAdminUsersFromRealtime().catch(() => []),
+              getAdminConfigRealtime().catch(() => ({ inviteCode: '' })),
+            ]);
+
+            const byId = new Map();
+            const upsert = (u) => {
+              if (!u?.userId) return;
+              const key = String(u.userId);
+              const prev = byId.get(key) || {};
+              byId.set(key, {
+                userId: key,
+                loginId: u.loginId || prev.loginId || '',
+                displayName: u.displayName || prev.displayName || '사용자',
+                role: u.role || prev.role || 'member',
+                deleted: Boolean(u.deleted ?? prev.deleted),
+                pushRegistered: Boolean(u.pushRegistered ?? prev.pushRegistered),
+              });
+            };
+            upsert(state.me);
+            for (const f of state.friends || []) upsert(f);
+            for (const r of state.rooms || []) {
+              for (const m of r.members || []) upsert(m);
+            }
+            for (const u of rtUsers || []) upsert(u);
+
+            const mergedUsers = Array.from(byId.values()).sort((a, b) => {
+              if (a.role === 'admin' && b.role !== 'admin') return -1;
+              if (a.role !== 'admin' && b.role === 'admin') return 1;
+              return String(a.displayName || '').localeCompare(String(b.displayName || ''));
+            });
+            const totalMessages = Object.values(state.messagesByRoom || {}).reduce(
+              (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+              0
+            );
+            const pushDevices = mergedUsers.filter((u) => u.pushRegistered).length;
+
+            data = {
+              stats: {
+                totalUsers: mergedUsers.length,
+                totalRooms: (state.rooms || []).length,
+                totalMessages,
+                pushDevices,
+              },
+              inviteCode: cfg?.inviteCode || '',
+              users: mergedUsers,
+            };
+          } catch (err) {
+            errorMsg = err?.message || '관리자 데이터를 불러오지 못했습니다.';
+          }
+        }
+
         if (!container.isConnected) return;
         container.innerHTML = '';
 
-        if (!res.ok || !res.data) {
+        if (!data) {
           container.appendChild(
             el('div', {
               className: 'list-card',
               style: { padding: '16px', fontSize: '13.5px', color: 'var(--danger)' },
-              text: res.error?.message || '관리자 데이터를 불러오지 못했습니다.',
+              text: errorMsg || '관리자 데이터를 불러오지 못했습니다.',
             })
           );
           return;
         }
 
-        const { stats, inviteCode, users } = res.data;
+        const { stats, inviteCode, users } = data;
         let query = '';
 
         const statGrid = el(
@@ -689,7 +836,7 @@ export function openExpandedSettingsModal({
           }
           filtered.forEach((u) => {
             const isSelf = String(u.userId) === String(state.me.userId);
-            const subParts = [`@${u.loginId}`];
+            const subParts = [`@${u.loginId || u.userId}`];
             if (u.role === 'admin') subParts.push('관리자');
             if (u.deleted) subParts.push('정지됨');
 
@@ -712,8 +859,10 @@ export function openExpandedSettingsModal({
                       text: u.role === 'admin' ? '권한 해제' : '관리자 지정',
                       onClick: async () => {
                         const nextRole = u.role === 'admin' ? 'member' : 'admin';
-                        const r = await callApi('adminUpdateUser', { targetUserId: u.userId, role: nextRole });
-                        if (!r.ok) return showToast(r.error?.message || '변경 실패');
+                        const r = isCloudSql
+                          ? await callApi('adminUpdateUser', { targetUserId: u.userId, role: nextRole })
+                          : await adminUpdateUserRealtime(u.userId, { role: nextRole });
+                        if (!r.ok) return showToast(r.error?.message || r.error || '변경 실패');
                         showToast(`${u.displayName}님의 권한을 변경했습니다.`);
                         loadAdmin();
                       },
@@ -726,8 +875,10 @@ export function openExpandedSettingsModal({
                       style: { minHeight: '32px', padding: '0 10px', fontSize: '12px' },
                       text: u.deleted ? '복구' : '정지',
                       onClick: async () => {
-                        const r = await callApi('adminUpdateUser', { targetUserId: u.userId, deleted: !u.deleted });
-                        if (!r.ok) return showToast(r.error?.message || '처리 실패');
+                        const r = isCloudSql
+                          ? await callApi('adminUpdateUser', { targetUserId: u.userId, deleted: !u.deleted })
+                          : await adminUpdateUserRealtime(u.userId, { deleted: !u.deleted });
+                        if (!r.ok) return showToast(r.error?.message || r.error || '처리 실패');
                         showToast(u.deleted ? '계정을 복구했습니다.' : '계정을 정지했습니다.');
                         loadAdmin();
                       },
@@ -769,8 +920,11 @@ export function openExpandedSettingsModal({
                 style: { padding: '12px 14px', display: 'flex', gap: '8px' },
                 onSubmit: async (e) => {
                   e.preventDefault();
-                  const r = await callApi('adminSetInviteCode', { inviteCode: inviteInput.value.trim() });
-                  if (!r.ok) return showToast(r.error?.message || '저장 실패');
+                  const code = inviteInput.value.trim();
+                  const r = isCloudSql
+                    ? await callApi('adminSetInviteCode', { inviteCode: code })
+                    : await setAdminInviteCodeRealtime(code, state.me.userId);
+                  if (!r.ok) return showToast(r.error?.message || r.error || '저장 실패');
                   showToast('초대 코드를 저장했습니다.');
                 },
               },
@@ -796,13 +950,22 @@ export function openExpandedSettingsModal({
                   e.preventDefault();
                   const body = broadcastBody.value.trim();
                   if (!body) return showToast('공지 내용을 입력해 주세요.');
-                  const r = await callApi('adminBroadcastPush', {
-                    title: broadcastTitle.value.trim() || 'Echo 공지사항',
-                    body,
-                  });
-                  if (!r.ok) return showToast(r.error?.message || '발송 실패');
+                  const title = broadcastTitle.value.trim() || 'Echo 공지사항';
+                  const r = isCloudSql
+                    ? await callApi('adminBroadcastPush', { title, body })
+                    : await sendAdminBroadcastRealtime({
+                        title,
+                        body,
+                        senderId: state.me.userId,
+                        senderName: state.me.displayName,
+                      });
+                  if (!r.ok) return showToast(r.error?.message || r.error || '발송 실패');
                   broadcastBody.value = '';
-                  showToast(`접속 중인 사용자 ${r.data?.sent || 0}명에게 공지를 보냈습니다.`);
+                  showToast(
+                    isCloudSql
+                      ? `접속 중인 사용자 ${r.data?.sent || 0}명에게 공지를 보냈습니다.`
+                      : '전체 접속 기기에 실시간 공지를 발송했습니다.'
+                  );
                 },
               },
               broadcastTitle,

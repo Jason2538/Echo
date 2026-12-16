@@ -7,7 +7,8 @@
 import { CONFIG } from '../config.js';
 import { callApi, getActiveGasUrl, getToken } from './api.js';
 import { kvGet, kvSet } from './store.js';
-import { showToast, showInAppBanner, playChime, vibrateDevice, isQuietHoursNow } from './ui/dom.js';
+import { el, openSheet, showToast, showInAppBanner, playChime, vibrateDevice, isQuietHoursNow } from './ui/dom.js';
+import { VISUAL_ASSETS } from './ui/visual-assets.js';
 
 let swReg = null;
 let swListenersAttached = false;
@@ -71,6 +72,14 @@ export function isIosSafariNotInstalled() {
   return isIosOrIpad() && !isStandalonePwa();
 }
 
+export function isAndroidDevice() {
+  return /Android/i.test(navigator.userAgent || '');
+}
+
+export function shouldShowInstallMenu() {
+  return !isStandalonePwa();
+}
+
 export function canInstallPwa() {
   return Boolean(deferredInstallPrompt) && !isStandalonePwa();
 }
@@ -84,6 +93,156 @@ export async function promptPwaInstall() {
     for (const fn of pwaInstallListeners) fn();
     return true;
   }
+  return false;
+}
+
+/** 안드로이드 / iOS / 데스크톱 앱 설치 전용 안내·실행 시트 */
+export function openAppInstallSheet() {
+  let close = () => {};
+  const isAndroid = isAndroidDevice();
+  const isIos = isIosOrIpad();
+  const installed = isStandalonePwa();
+  const nativeReady = canInstallPwa();
+
+  const iconImg = el('img', {
+    src: VISUAL_ASSETS.brandEmblem,
+    alt: 'Echo 앱 아이콘',
+    style: {
+      width: '68px',
+      height: '68px',
+      borderRadius: '18px',
+      boxShadow: 'var(--shadow-sm)',
+      display: 'block',
+      margin: '0 auto 12px',
+    },
+  });
+  iconImg.addEventListener('error', () => {
+    iconImg.src = './assets/app-icon/icon-192.png';
+  });
+
+  const body = el(
+    'div',
+    { style: { display: 'flex', flexDirection: 'column', gap: '16px', padding: '4px 0 8px' } },
+    el(
+      'div',
+      { style: { textAlign: 'center' } },
+      iconImg,
+      el('div', { style: { fontSize: '18px', fontWeight: '700', color: 'var(--text-strong)' }, text: 'Echo 메신저 앱 설치' }),
+      el('div', {
+        style: { fontSize: '13px', color: 'var(--text-secondary)', marginTop: '4px', lineHeight: '1.5' },
+        text: installed
+          ? '이미 홈 화면 앱으로 설치되어 실행 중입니다.'
+          : '홈 화면에 아이콘을 추가하면 주소창 없이 네이티브 앱처럼 더 빠르고 깔끔하게 사용할 수 있어요.',
+      })
+    )
+  );
+
+  if (!installed && nativeReady) {
+    body.appendChild(
+      el('button', {
+        type: 'button',
+        className: 'btn btn-primary btn-block',
+        text: isAndroid ? '안드로이드에 지금 설치하기' : 'Echo 앱 지금 설치하기',
+        onClick: async () => {
+          const ok = await promptPwaInstall();
+          if (ok) close();
+          else showToast('설치가 취소되었습니다. 브라우저 메뉴에서도 언제든 설치할 수 있어요.');
+        },
+      })
+    );
+  }
+
+  if (!installed) {
+    const steps = isIos
+      ? [
+          'Safari 하단(또는 상단)의 공유 버튼을 눌러 주세요.',
+          '아래로 스크롤해 "홈 화면에 추가"를 선택한 뒤 오른쪽 위 "추가"를 누르세요.',
+        ]
+      : isAndroid
+        ? [
+            'Chrome 또는 삼성 인터넷 오른쪽 상단의 ⋮ (더보기) 메뉴를 눌러 주세요.',
+            '"앱 설치" 또는 "홈 화면에 추가"를 선택하면 Echo 아이콘이 바탕화면에 바로 생성됩니다.',
+          ]
+        : [
+            '브라우저 주소창 오른쪽의 설치(⊕) 아이콘 또는 ⋮ 메뉴를 클릭해 주세요.',
+            '"Echo 설치"를 누르면 바탕화면에서 독립 앱 창으로 실행됩니다.',
+          ];
+
+    body.appendChild(
+      el(
+        'div',
+        { className: 'list-card', style: { padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '10px' } },
+        el('div', {
+          style: { fontSize: '12.5px', fontWeight: '700', color: 'var(--text-secondary)' },
+          text: isAndroid ? '안드로이드 설치 방법' : isIos ? 'iPhone · iPad 설치 방법' : '데스크톱 설치 방법',
+        }),
+        ...steps.map((stepText, idx) =>
+          el(
+            'div',
+            { style: { display: 'flex', gap: '10px', alignItems: 'flex-start', fontSize: '13.5px', lineHeight: '1.5' } },
+            el('span', {
+              style: {
+                width: '22px',
+                height: '22px',
+                borderRadius: '50%',
+                background: 'var(--accent-soft)',
+                color: 'var(--accent)',
+                fontWeight: '700',
+                fontSize: '12px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: '0',
+                marginTop: '1px',
+              },
+              text: String(idx + 1),
+            }),
+            el('span', { text: stepText })
+          )
+        )
+      )
+    );
+  }
+
+  body.appendChild(
+    el('button', {
+      type: 'button',
+      className: 'btn btn-secondary btn-block',
+      text: '닫기',
+      onClick: () => close(),
+    })
+  );
+
+  close = openSheet({
+    title: '앱 설치',
+    content: body,
+  });
+}
+
+/** 실시간 수신 시 0ms에 가깝게 OS 시스템 알림 즉시 표시 (안드로이드/데스크톱 공통) */
+export async function showInstantOsNotification({ title = 'Echo', body = '새 메시지가 도착했습니다', roomId = '', tag = '' }) {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+  try {
+    const reg = swReg || (await navigator.serviceWorker?.getRegistration?.('./'));
+    if (reg?.active) {
+      reg.active.postMessage({
+        type: 'INSTANT_NOTIFICATION',
+        title,
+        body,
+        roomId,
+        tag: tag || (roomId ? `echo-room-${roomId}` : `echo-msg-${Date.now()}`),
+      });
+      return true;
+    }
+    if (typeof Notification === 'function') {
+      new Notification(title, {
+        body,
+        icon: './assets/app-icon/icon-192.png?v=3',
+        tag: tag || roomId || undefined,
+      });
+      return true;
+    }
+  } catch {}
   return false;
 }
 

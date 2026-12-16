@@ -291,8 +291,26 @@ export function openLightbox({ src, caption = '' }) {
   requestAnimationFrame(() => requestAnimationFrame(() => box.classList.add('open')));
 }
 
-/** Web Audio API로 알림음 생성 (chime | pop | crystal | mute) */
+/** Web Audio API로 알림음 생성 (chime | pop | bell | crystal | mute) + 첫 터치 시 오디오 컨텍스트 즉시 예열 */
 let audioCtx = null;
+let audioWarmupAttached = false;
+
+function ensureAudioWarmup() {
+  if (audioWarmupAttached || typeof window === 'undefined') return;
+  audioWarmupAttached = true;
+  const unlock = () => {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!audioCtx) audioCtx = new AudioCtx();
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    } catch {}
+  };
+  window.addEventListener('pointerdown', unlock, { passive: true, once: true });
+  window.addEventListener('keydown', unlock, { passive: true, once: true });
+}
+ensureAudioWarmup();
+
 export function playChime(style = 'chime') {
   if (style === 'mute') return;
   try {
@@ -306,36 +324,36 @@ export function playChime(style = 'chime') {
     if (style === 'pop') {
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(520, now);
-      osc.frequency.exponentialRampToValueAtTime(780, now + 0.07);
+      osc.frequency.exponentialRampToValueAtTime(780, now + 0.06);
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(0.16, now + 0.012);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+      gain.gain.exponentialRampToValueAtTime(0.16, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
       osc.connect(gain);
       gain.connect(audioCtx.destination);
       osc.start(now);
-      osc.stop(now + 0.18);
-    } else if (style === 'crystal') {
+      osc.stop(now + 0.16);
+    } else if (style === 'crystal' || style === 'bell') {
       osc.type = 'sine';
       osc.frequency.setValueAtTime(1046.5, now);
-      osc.frequency.setValueAtTime(1567.98, now + 0.08);
+      osc.frequency.setValueAtTime(1567.98, now + 0.07);
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(0.12, now + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+      gain.gain.exponentialRampToValueAtTime(0.13, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
       osc.connect(gain);
       gain.connect(audioCtx.destination);
       osc.start(now);
-      osc.stop(now + 0.4);
+      osc.stop(now + 0.36);
     } else {
       osc.type = 'sine';
       osc.frequency.setValueAtTime(880, now);
-      osc.frequency.exponentialRampToValueAtTime(1318.5, now + 0.09);
+      osc.frequency.exponentialRampToValueAtTime(1318.5, now + 0.08);
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(0.14, now + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
       osc.connect(gain);
       gain.connect(audioCtx.destination);
       osc.start(now);
-      osc.stop(now + 0.34);
+      osc.stop(now + 0.3);
     }
   } catch {
     // 자동 재생 정책 등으로 실패 시 조용히 무시

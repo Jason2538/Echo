@@ -268,11 +268,11 @@
   position: fixed;
   inset: 0;
   z-index: 90;
-  background: rgba(8, 10, 14, 0.62);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   opacity: 0;
-  transition: opacity 260ms var(--ease-fluid);
+  transition: opacity 240ms var(--ease-fluid);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -464,10 +464,10 @@
   width: 224px;
   padding: 6px;
   border-radius: var(--radius-md);
-  background: #14161B;
+  background: var(--bg-elevated);
   border: 1px solid var(--separator-strong);
   box-shadow: var(--shadow-lg);
-  animation: contextPop 260ms var(--ease-fluid) both;
+  animation: contextPop 240ms var(--ease-fluid) both;
 }
 
 @keyframes contextPop {
@@ -485,7 +485,7 @@
   border-radius: 6px;
   font-size: 13.5px;
   font-weight: 500;
-  color: #E1E4EA;
+  color: var(--text-primary);
   transition: background-color 140ms ease, color 140ms ease;
 }
 

@@ -6,7 +6,7 @@
  * - Stale-While-Revalidate + 푸시 인박스로 알림 클릭 시 0초에 가까운 즉시 화면 복원
  */
 
-const CACHE_VERSION = 'echo-shell-v17';
+const CACHE_VERSION = 'echo-shell-v18';
 const PUSH_INBOX_CACHE = 'echo-push-inbox-v1';
 const PUSH_INBOX_KEY = './__echo_push_inbox__.json';
 const RESUB_FLAG_KEY = './__echo_resub_needed__.json';
@@ -37,6 +37,7 @@ const STATIC_SHELL = [
   './js/ui/visual-assets.js',
   './assets/icons/sprite.svg',
   './assets/app-icon/icon-192.png',
+  './assets/app-icon/icon-192-maskable.png',
   './assets/app-icon/icon-512.png',
   './assets/app-icon/icon-512-maskable.png',
   './assets/app-icon/badge-96.png',
@@ -202,7 +203,7 @@ self.addEventListener('push', (event) => {
       if (!isViewingSameRoomInForeground) {
         const baseOptions = {
           body,
-          icon: resolveAssetUrl('./assets/app-icon/icon-192.png'),
+          icon: resolveAssetUrl('./assets/app-icon/icon-192.png?v=3'),
           badge: resolveAssetUrl('./assets/app-icon/badge-96.png'),
           tag,
           renotify: true,
@@ -256,6 +257,22 @@ self.addEventListener('message', (event) => {
   } else if (msg.type === 'SYNC_PREFS') {
     if (typeof msg.hidePreview === 'boolean') hidePreviewPref = msg.hidePreview;
     if (typeof msg.vibration === 'boolean') vibrationPref = msg.vibration;
+  } else if (msg.type === 'INSTANT_NOTIFICATION') {
+    const title = msg.title || 'Echo';
+    const body = hidePreviewPref ? '새 메시지가 도착했습니다' : msg.body || '새 메시지가 도착했습니다';
+    const roomId = String(msg.roomId || '');
+    event.waitUntil(
+      showNotificationSafe(title, {
+        body,
+        icon: resolveAssetUrl('./assets/app-icon/icon-192.png?v=3'),
+        badge: resolveAssetUrl('./assets/app-icon/badge-96.png'),
+        tag: String(msg.tag || (roomId ? `echo-room-${roomId}` : `echo-${Date.now()}`)),
+        renotify: true,
+        silent: false,
+        vibrate: vibrationPref ? [120, 50, 120] : undefined,
+        data: { roomId },
+      })
+    );
   } else if (msg.type === 'LOCAL_TEST_NOTIFICATION') {
     const delayMs = Math.max(0, Math.min(15000, Number(msg.delayMs || 0)));
     const title = msg.title || 'Echo 테스트 알림';
@@ -264,12 +281,12 @@ self.addEventListener('message', (event) => {
       new Promise((resolve) => setTimeout(resolve, delayMs)).then(() =>
         showNotificationSafe(title, {
           body,
-          icon: resolveAssetUrl('./assets/app-icon/icon-192.png'),
+          icon: resolveAssetUrl('./assets/app-icon/icon-192.png?v=3'),
           badge: resolveAssetUrl('./assets/app-icon/badge-96.png'),
           tag: `echo-test-${Date.now()}`,
           renotify: true,
           silent: false,
-          vibrate: vibrationPref ? [200, 100, 200] : undefined,
+          vibrate: vibrationPref ? [150, 60, 150] : undefined,
           data: { roomId: msg.roomId || '' },
         })
       )

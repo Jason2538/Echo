@@ -19,6 +19,7 @@ import {
 } from './ui/dom.js';
 import { uploadFileToRoom, resizeImageFile } from './upload.js';
 import { VISUAL_ASSETS, createEditorialArtwork } from './ui/visual-assets.js';
+import { canInstallPwa, promptPwaInstall, openAppInstallSheet, isStandalonePwa, isAndroidDevice, isIosOrIpad } from './push.js';
 
 let appleTab = 'rooms'; // 'rooms' | 'friends'
 
@@ -172,6 +173,26 @@ export function renderAppleApp({
         onClick: onSwitchToDiscord,
       }),
       el('div', { style: { flex: '1' } }),
+      !isStandalonePwa() && (canInstallPwa() || isAndroidDevice() || isIosOrIpad())
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'icon-btn',
+              style: { color: 'var(--apple-accent)' },
+              title: isAndroidDevice() ? '안드로이드 앱 설치' : 'Echo 앱 설치',
+              onClick: async () => {
+                if (canInstallPwa()) {
+                  const ok = await promptPwaInstall();
+                  if (!ok) openAppInstallSheet();
+                } else {
+                  openAppInstallSheet();
+                }
+              },
+            },
+            icon('download')
+          )
+        : null,
       el(
         'button',
         {

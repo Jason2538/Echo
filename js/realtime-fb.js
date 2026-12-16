@@ -154,8 +154,8 @@ export async function initRealtimeEngine({ forceRetry = false } = {}) {
   initPromise = (async () => {
     try {
       const [appMod, firestoreMod] = await Promise.all([
-        import(/* @vite-ignore */ `https://www.gstatic.com/firebasejs/${FB_VER}/firebase-app.js`),
-        import(/* @vite-ignore */ `https://www.gstatic.com/firebasejs/${FB_VER}/firebase-firestore.js`),
+        import(/* @vite-ignore */ 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js'),
+        import(/* @vite-ignore */ 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js'),
       ]);
       fsMod = firestoreMod;
       fbApp = appMod.getApps().length ? appMod.getApps()[0] : appMod.initializeApp(CONFIG.FIREBASE);

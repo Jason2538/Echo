@@ -1,8 +1,8 @@
 /**
- * Echo 미니멀 로그인 화면 — 가볍고 깔끔한 첫 화면
- * - 풀스택(Cloud SQL) 환경: 1탭 Google 계정 로그인
- * - 정적 호스팅(GitHub Pages) 환경: 깔끔한 아이디·비밀번호 로그인 및 회원가입
- * - 순수 브라우저 ES 모듈 100% 호환 (빌드 없이 즉시 렌더링)
+ * Echo 미니멀 로그인 화면 — Preview(Cloud SQL) & GitHub Pages(정적 호스팅) 통합 디자인
+ * - 두 환경 모두에서 동일한 깔끔한 라이트 미니멀 카드와 "Google 계정으로 계속하기" 지원
+ * - GitHub Pages 모드에서는 Google 계정 1탭 로그인 + 아이디/비밀번호 로그인 모두 제공
+ * - 안드로이드/모바일 PWA 설치 안내 버튼 내장
  */
 import { callApi, pingServer, setToken, getBackendModeSync } from './api.js';
 import { signInWithGoogle, logOutFirebase } from './firebase-client.js';
@@ -12,11 +12,15 @@ import {
   canInstallPwa,
   promptPwaInstall,
   onPwaInstallStateChange,
+  isAndroidDevice,
   isIosSafariNotInstalled,
+  isStandalonePwa,
+  openAppInstallSheet,
 } from './push.js';
 import { getAdminConfigRealtime, getUserAdminOverride, initRealtimeEngine } from './realtime-fb.js';
 
 const LSJ_ALIAS_KEY = 'echo_lsj_resolved_id';
+const OWNER_EMAIL = 'leesj050300@gmail.com';
 
 function createGoogleMark() {
   const svgNS = 'http://www.w3.org/2000/svg';
@@ -68,6 +72,22 @@ function createBrandEmblem() {
   return wrap;
 }
 
+function deriveGasCredentialsFromGoogle(fbUser) {
+  const uidRaw = String(fbUser?.uid || '').replace(/[^a-zA-Z0-9]/g, '');
+  let hash = 2166136261;
+  const seed = String(fbUser?.uid || fbUser?.email || 'echo');
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  const suffix = (uidRaw.toLowerCase().slice(0, 8) + hash.toString(36)).slice(0, 12);
+  const loginId = `g_${suffix}`.slice(0, 20);
+  const password = `EchoG9${uidRaw.slice(0, 10)}${hash.toString(36).slice(0, 4)}`;
+  const emailPrefix = String(fbUser?.email || '').split('@')[0] || '사용자';
+  const displayName = String(fbUser?.displayName || emailPrefix).trim().slice(0, 30) || 'Echo 사용자';
+  return { loginId, password, displayName };
+}
+
 export function renderAuthScreen({ onLoginSuccess, backendMode = getBackendModeSync() }) {
   const isCloudSql = backendMode === 'cloudsql';
   let mode = 'login'; // login | signup (GAS 모드 전용)
@@ -86,6 +106,8 @@ export function renderAuthScreen({ onLoginSuccess, backendMode = getBackendModeS
 
   const renderInstallSlot = () => {
     installSlot.innerHTML = '';
+    if (isStandalonePwa()) return;
+
     if (canInstallPwa()) {
       installSlot.appendChild(
         el(
@@ -94,21 +116,21 @@ export function renderAuthScreen({ onLoginSuccess, backendMode = getBackendModeS
           el(
             'div',
             { style: { flex: '1', minWidth: '0' } },
-            el('div', { style: { fontWeight: '600', fontSize: '13px' }, text: 'Echo 앱으로 설치' }),
+            el('div', { style: { fontWeight: '600', fontSize: '13px' }, text: 'Echo 앱 설치' }),
             el('div', {
               style: { fontSize: '12px', color: 'var(--text-secondary)', marginTop: '1px' },
-              text: '홈 화면에서 앱처럼 바로 실행하세요',
+              text: '바탕화면에 추가해 앱처럼 바로 실행하세요',
             })
           ),
           el(
             'button',
             {
               type: 'button',
-              className: 'btn btn-secondary',
+              className: 'btn btn-primary',
               style: { minHeight: '32px', padding: '0 12px', fontSize: '12.5px', flexShrink: '0' },
               onClick: async () => {
                 const ok = await promptPwaInstall();
-                if (!ok) showToast('설치가 취소되었습니다.');
+                if (!ok) openAppInstallSheet();
               },
             },
             icon('download', 'icon icon-sm'),
@@ -116,15 +138,33 @@ export function renderAuthScreen({ onLoginSuccess, backendMode = getBackendModeS
           )
         )
       );
-    } else if (isIosSafariNotInstalled()) {
+    } else if (isAndroidDevice() || isIosSafariNotInstalled()) {
       installSlot.appendChild(
         el(
           'div',
           { className: 'pwa-install-banner' },
-          el('span', {
-            style: { fontSize: '12px', color: 'var(--text-secondary)' },
-            text: 'Safari 공유 버튼 → "홈 화면에 추가"로 앱처럼 쓸 수 있어요.',
-          })
+          el(
+            'div',
+            { style: { flex: '1', minWidth: '0' } },
+            el('div', {
+              style: { fontWeight: '600', fontSize: '13px' },
+              text: isAndroidDevice() ? '안드로이드 앱으로 설치' : '홈 화면에 앱으로 추가',
+            }),
+            el('div', {
+              style: { fontSize: '12px', color: 'var(--text-secondary)', marginTop: '1px' },
+              text: '바탕화면 아이콘으로 더 빠르게 접속할 수 있어요',
+            })
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-secondary',
+              style: { minHeight: '32px', padding: '0 11px', fontSize: '12px', flexShrink: '0' },
+              text: '설치 안내',
+              onClick: () => openAppInstallSheet(),
+            }
+          )
         )
       );
     }
@@ -142,23 +182,24 @@ export function renderAuthScreen({ onLoginSuccess, backendMode = getBackendModeS
     root.innerHTML = '';
     renderInstallSlot();
 
-    if (isCloudSql) {
-      const errorEl = el('div', { className: 'auth-error', role: 'alert' });
-      const labelEl = el('span', { text: 'Google 계정으로 계속하기' });
-      const googleBtn = el(
-        'button',
-        {
-          type: 'button',
-          className: 'btn-google-auth',
-          onClick: async () => {
-            if (busy) return;
-            busy = true;
-            errorEl.textContent = '';
-            googleBtn.disabled = true;
-            labelEl.textContent = '로그인 중…';
+    const errorEl = el('div', { className: 'auth-error', role: 'alert' });
+    const googleLabel = el('span', { text: 'Google 계정으로 계속하기' });
+    const googleBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn-google-auth',
+        onClick: async () => {
+          if (busy) return;
+          busy = true;
+          errorEl.textContent = '';
+          googleBtn.disabled = true;
+          googleLabel.textContent = 'Google 연결 중…';
 
-            try {
-              await signInWithGoogle();
+          try {
+            const fbUser = await signInWithGoogle();
+
+            if (isCloudSql) {
               const res = await callApi('me', {}, { retries: 1 });
               if (!res.ok || !res.data?.user) {
                 if (res.error?.code === 'ACCOUNT_DELETED') {
@@ -169,26 +210,92 @@ export function renderAuthScreen({ onLoginSuccess, backendMode = getBackendModeS
               unsubInstall();
               showToast(`${res.data.user.displayName}님, 환영해요!`);
               onLoginSuccess(res.data.user);
-            } catch (err) {
-              const code = err?.code || '';
-              if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-                errorEl.textContent = '로그인 창이 닫혔습니다. 다시 눌러 주세요.';
-              } else if (code === 'auth/popup-blocked') {
-                errorEl.textContent = '팝업이 차단되었습니다. 팝업 허용 후 다시 시도해 주세요.';
-              } else {
-                errorEl.textContent = err?.message || '로그인에 실패했습니다.';
-              }
-            } finally {
-              busy = false;
-              googleBtn.disabled = false;
-              labelEl.textContent = 'Google 계정으로 계속하기';
+              return;
             }
-          },
-        },
-        createGoogleMark(),
-        labelEl
-      );
 
+            // GitHub Pages(GAS) 모드에서도 Google 계정으로 자동 로그인/가입 연동
+            googleLabel.textContent = '계정 동기화 중…';
+            const { loginId, password, displayName } = deriveGasCredentialsFromGoogle(fbUser);
+            const deviceInfo = navigator.userAgent.slice(0, 100);
+            let res = await callApi('login', { loginId, password, deviceInfo }, { retries: 1 });
+            if (!res.ok) {
+              const cfg = await getAdminConfigRealtime().catch(() => ({ inviteCode: '' }));
+              const signupRes = await callApi(
+                'signup',
+                {
+                  loginId,
+                  password,
+                  displayName,
+                  inviteCode: cfg?.inviteCode || '',
+                  deviceInfo,
+                },
+                { retries: 1 }
+              );
+              if (signupRes.ok) {
+                res = signupRes;
+              } else {
+                // 이미 가입되어 있으나 초기 응답이 지연된 경우 로그인 1회 재시도
+                res = await callApi('login', { loginId, password, deviceInfo }, { retries: 0 });
+              }
+            }
+
+            if (!res.ok || !res.data?.user) {
+              throw new Error(res.error?.message || 'Google 계정 연동에 실패했습니다. 아래 아이디 로그인을 이용해 주세요.');
+            }
+
+            const userObj = {
+              ...res.data.user,
+              email: fbUser.email || '',
+              photoUrl: fbUser.photoURL || '',
+              role:
+                String(fbUser.email || '').toLowerCase() === OWNER_EMAIL
+                  ? 'admin'
+                  : res.data.user.role || 'member',
+            };
+
+            if (userObj.userId) {
+              const adminState = await Promise.race([
+                getUserAdminOverride(userObj.userId).catch(() => null),
+                new Promise((resolve) => setTimeout(() => resolve(null), 220)),
+              ]);
+              if (adminState?.deleted) {
+                await logOutFirebase().catch(() => {});
+                throw new Error('관리자에 의해 정지된 계정입니다.');
+              }
+              if (adminState?.editedByAdmin) {
+                if (adminState.displayName) userObj.displayName = adminState.displayName;
+                if (adminState.role) userObj.role = adminState.role;
+              }
+            }
+
+            await setToken(res.data.token, { remember: true });
+            unsubInstall();
+            showToast(`${userObj.displayName}님, 환영해요!`);
+            onLoginSuccess(userObj);
+          } catch (err) {
+            const code = err?.code || '';
+            if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+              errorEl.textContent = '로그인 창이 닫혔습니다. 다시 눌러 주세요.';
+            } else if (code === 'auth/popup-blocked') {
+              errorEl.textContent = '팝업이 차단되었습니다. 팝업 허용 후 다시 시도해 주세요.';
+            } else if (code === 'auth/unauthorized-domain') {
+              errorEl.textContent =
+                'Firebase 콘솔 → Authentication → 설정 → 승인된 도메인에 현재 주소를 추가하면 Google 로그인이 바로 열립니다.';
+            } else {
+              errorEl.textContent = err?.message || '로그인에 실패했습니다.';
+            }
+          } finally {
+            busy = false;
+            googleBtn.disabled = false;
+            googleLabel.textContent = 'Google 계정으로 계속하기';
+          }
+        },
+      },
+      createGoogleMark(),
+      googleLabel
+    );
+
+    if (isCloudSql) {
       root.appendChild(
         el(
           'div',
@@ -216,7 +323,7 @@ export function renderAuthScreen({ onLoginSuccess, backendMode = getBackendModeS
       return;
     }
 
-    // 정적 호스팅(GitHub Pages) 모드 — 깔끔한 미니멀 아이디/비밀번호 로그인
+    // 정적 호스팅(GitHub Pages) 모드 — Google 로그인 + 깔끔한 아이디/비밀번호 로그인
     const isSignup = mode === 'signup';
     const idInput = el('input', {
       className: 'input-pill',
@@ -255,11 +362,10 @@ export function renderAuthScreen({ onLoginSuccess, backendMode = getBackendModeS
       el('span', { text: '로그인 상태 유지' })
     );
 
-    const errorEl = el('div', { className: 'auth-error', role: 'alert' });
     const submitBtn = el('button', {
       type: 'submit',
       className: 'btn btn-primary btn-block',
-      text: isSignup ? '가입하고 시작하기' : '로그인',
+      text: isSignup ? '가입하고 시작하기' : '아이디로 로그인',
     });
 
     const submit = async (e) => {
@@ -363,7 +469,7 @@ export function renderAuthScreen({ onLoginSuccess, backendMode = getBackendModeS
         if (adminState?.deleted) {
           busy = false;
           submitBtn.disabled = false;
-          submitBtn.textContent = isSignup ? '가입하고 시작하기' : '로그인';
+          submitBtn.textContent = isSignup ? '가입하고 시작하기' : '아이디로 로그인';
           errorEl.textContent = '관리자에 의해 정지된 계정입니다.';
           return;
         }
@@ -376,7 +482,7 @@ export function renderAuthScreen({ onLoginSuccess, backendMode = getBackendModeS
 
       busy = false;
       submitBtn.disabled = false;
-      submitBtn.textContent = isSignup ? '가입하고 시작하기' : '로그인';
+      submitBtn.textContent = isSignup ? '가입하고 시작하기' : '아이디로 로그인';
 
       if (!res.ok) {
         errorEl.textContent = res.error?.message || '인증에 실패했습니다.';
@@ -405,6 +511,10 @@ export function renderAuthScreen({ onLoginSuccess, backendMode = getBackendModeS
               text: isSignup ? '새 계정을 만들고 바로 대화를 시작하세요.' : '가볍고 빠르게 이어지는 실시간 메신저',
             })
           ),
+          !isSignup ? googleBtn : null,
+          !isSignup
+            ? el('div', { className: 'auth-divider' }, el('span', { text: '또는 아이디로 계속하기' }))
+            : null,
           el(
             'div',
             { className: 'field-group' },
@@ -430,7 +540,11 @@ export function renderAuthScreen({ onLoginSuccess, backendMode = getBackendModeS
               },
             })
           )
-        )
+        ),
+        el('div', {
+          className: 'auth-footnote',
+          text: '모든 기기에서 대화가 실시간으로 동기화됩니다',
+        })
       )
     );
   };

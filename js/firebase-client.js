@@ -31,8 +31,8 @@ export async function ensureFirebaseAuth() {
   if (!initPromise) {
     initPromise = (async () => {
       const [appModule, authModule, fbCfg] = await Promise.all([
-        import(`https://www.gstatic.com/firebasejs/${FB_VER}/firebase-app.js`),
-        import(`https://www.gstatic.com/firebasejs/${FB_VER}/firebase-auth.js`),
+        import(/* @vite-ignore */ 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js'),
+        import(/* @vite-ignore */ 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js'),
         loadFirebaseConfig(),
       ]);
       const existing = appModule.getApps().find((a) => a.name === AUTH_APP_NAME);
